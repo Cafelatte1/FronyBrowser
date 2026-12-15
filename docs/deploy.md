@@ -5,7 +5,7 @@
 **Code**: `scripts/` (launcher template, task registration, deploy), `backend/api/src/main.ts` (settings), `backend/api/src/http.ts` (the gateway check), `backend/api/src/ws-channel.ts` (the WS channel), `backend/api/src/vault-admin.ts`, `vault-console.ts` and `backend/api/vault-console/` (the operator's vault and its page)
 
 FronyBrowser is one server process on the home server with two ways in. Agents reach the MCP server only through the
-Frony gateway: `api.frony.app/mcp/autoro/browser` → the server's Cloudflare tunnel → `http://127.0.0.1:9440/mcp`.
+Frony gateway: `api.frony.app/mcp/frony/browser` (`/mcp/autoro/browser` is an alias until every connector has moved) → the server's Cloudflare tunnel → `http://127.0.0.1:9440/mcp`.
 Apps fetch a WS ticket the same way (`api.frony.app/autoro-browser/ws/ticket` → `http://127.0.0.1:9440/ws/ticket`) and
 connect with Playwright to `ws://<the server's tailnet IP>:9441/ws` on the tailnet, or from a cloud app to
 `wss://<tunnel host>/ws`, which the same tunnel forwards to that address (ABR-037). The HTTP server binds

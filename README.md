@@ -4,7 +4,7 @@ A browser on a server, for AI agents and for your own apps, that keeps your secr
 
 FronyBrowser runs headful Google Chrome on a home server and hands it out two ways:
 
-- **MCP, for agents.** An agent connects through the Frony gateway (`api.frony.app/mcp/autoro/browser`) and drives a
+- **MCP, for agents.** An agent connects through the Frony gateway (`api.frony.app/mcp/frony/browser`) and drives a
   Chrome window with a fixed set of tools. Every account gets its own Chrome context and its own encrypted stored
   logins. The agent reads a page as an element tree or a picture and acts on it by ref; it never gets script
   execution, an HTML dump or the value of an input field, and every response leaves through one scrubbing exit. Why
