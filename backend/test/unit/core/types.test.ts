@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ERROR_CODES, fail, failFromUnknown, formatRef, parseRef } from '@wallet/core';
+import { ERROR_CODES, fail, failFromUnknown, formatRef, parseRef } from '@autoro/core';
 
 describe('ref (8.1)', () => {
   it('세대와 인덱스를 왕복한다', () => {
@@ -16,7 +16,7 @@ describe('ref (8.1)', () => {
 describe('에러 모델 (8.3)', () => {
   it('retriable을 코드 표에서 가져온다', () => {
     expect(fail('stale_ref', 'x').error.retriable).toBe(true);
-    expect(fail('vault_locked', 'x').error.retriable).toBe(false);
+    expect(fail('key_not_found', 'x').error.retriable).toBe(false);
   });
 
   it('예외 원문을 메시지에 싣지 않는다 (규칙 5)', () => {
@@ -25,9 +25,12 @@ describe('에러 모델 (8.3)', () => {
     expect(f.error.message).not.toContain('4111111111111111');
   });
 
-  it('모든 코드에 retriable이 정의돼 있다', () => {
+  it('모든 코드에 retriable과 next가 정의돼 있고, 실패 응답이 next를 싣는다 (ABR-039)', () => {
     for (const [code, spec] of Object.entries(ERROR_CODES)) {
       expect(typeof spec.retriable, code).toBe('boolean');
+      expect(spec.next.length, code).toBeGreaterThan(0);
     }
+    expect(fail('stale_ref', 'x').error.next).toContain('page_tree');
+    expect(failFromUnknown('timeout', new Error('x')).error.next).toBe(ERROR_CODES.timeout.next);
   });
 });

@@ -5,14 +5,14 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { SessionId } from '@wallet/core';
+import type { SessionId } from '@autoro/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { StorageState } from '@wallet/app';
-import { createBrowserPool, createPlaywrightTarget } from '@wallet/app';
+import type { StorageState } from '@autoro/app';
+import { createBrowserPool, createPlaywrightTarget } from '@autoro/app';
 
 let server: Server;
 let origin: string;
-const pool = createBrowserPool();
+const pool = createBrowserPool({ testLaunch: true });
 let persisted: object | null = null;
 
 /** 요청 쿠키를 본문에 되비추고, 응답으로 fresh 쿠키를 굽는 모사 사이트 */
@@ -54,7 +54,7 @@ describe('storageState 배선', () => {
       },
     });
     const sid = 's_storage' as SessionId;
-    expect((await target.open(sid, { origin, kind: 'browser', browser: 'chromium', headless: true })).storedLogin).toBe(true);
+    expect((await target.open(sid, { origin, client: 'c1', kind: 'browser' })).storedLogin).toBe(true);
     await target.act(sid, { kind: 'navigate', url: `${origin}/` });
 
     const snap = await target.snapshot(sid);
@@ -69,7 +69,7 @@ describe('storageState 배선', () => {
   it('storageStateFor가 undefined면(금고 잠김) 주입 없이 열린다', async () => {
     const target = createPlaywrightTarget(pool, { storageStateFor: () => undefined });
     const sid = 's_nostate' as SessionId;
-    await target.open(sid, { origin, kind: 'browser', browser: 'chromium', headless: true });
+    await target.open(sid, { origin, client: 'c1', kind: 'browser' });
     await target.act(sid, { kind: 'navigate', url: `${origin}/` });
     const snap = await target.snapshot(sid);
     expect(snap.tree).toContain('(없음)');
@@ -79,7 +79,7 @@ describe('storageState 배선', () => {
   it('제공자 쿠키만 실린 세션은 storedLogin=false — 주입이 있어도 이 사이트의 로그인은 아니다 (FWL-070)', async () => {
     const target = createPlaywrightTarget(pool, { storageStateFor: () => seeded, hasStoredLogin: () => false });
     const sid = 's_idponly' as SessionId;
-    expect((await target.open(sid, { origin, kind: 'browser', browser: 'chromium', headless: true })).storedLogin).toBe(false);
+    expect((await target.open(sid, { origin, client: 'c1', kind: 'browser' })).storedLogin).toBe(false);
     await target.close(sid);
   }, 60_000);
 
@@ -92,7 +92,7 @@ describe('storageState 배선', () => {
       },
     });
     const sid = 's_nopersist' as SessionId;
-    await target.open(sid, { origin, kind: 'browser', browser: 'chromium', headless: true });
+    await target.open(sid, { origin, client: 'c1', kind: 'browser' });
     await target.act(sid, { kind: 'navigate', url: `${origin}/` });
     await target.close(sid);
     expect(calls).toBe(0);

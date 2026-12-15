@@ -7,10 +7,10 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { Ref, SessionId } from '@wallet/core';
-import { decodePng } from '@wallet/core';
+import type { Ref, SessionId } from '@autoro/core';
+import { decodePng } from '@autoro/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createBrowserPool, createPlaywrightTarget, TargetError } from '@wallet/app';
+import { createBrowserPool, createPlaywrightTarget, TargetError } from '@autoro/app';
 
 const SECRET = 'SECRET-PREFILLED-VALUE-98765';
 const CARD_TYPED = '1111222233334444';
@@ -32,7 +32,7 @@ function originOf(server: Server): string {
 
 let pgServer: Server;
 let shopServer: Server;
-const pool = createBrowserPool();
+const pool = createBrowserPool({ testLaunch: true });
 const target = createPlaywrightTarget(pool);
 const sid = 's_test' as SessionId;
 
@@ -72,16 +72,23 @@ beforeAll(async () => {
     <div><button></button><button></button><button></button></div>
     <a href="/goods/3">긴이름 상품 <span>정말 아주 길고 긴 상품 설명이 이어지는 카드입니다 넉넉하게 담아 두고 드세요</span> 24,900원 32% 16,900원</a>
     <p>배송은 보통 이틀 걸립니다</p>
+    <div class="cart-row"><span>상품C</span><div class="del">삭제</div></div>
+    <div style="display:none"><div><div class="del">숨은 삭제</div></div></div>
+    <div id="del-status"></div>
+    <button onclick="document.getElementById('confirm-status').textContent = confirm('정말 지울까요?') ? '지웠다' : '안 지웠다'">확인 삭제</button>
+    <div id="confirm-status"></div>
     <footer><a href="/terms">이용약관</a><p>사업자등록번호 000-00-00000</p></footer>
     <script>
       // keyup에 걸린 규칙 검사 — Playwright fill()로는 절대 안 풀리고 실제 타이핑으로만 풀린다 (FWL-075)
       document.getElementById('pw').addEventListener('keyup', (e) => { document.getElementById('pw2').disabled = e.target.value.length < 4; });
       document.addEventListener('click', (e) => {
         if (e.target.closest('#popup')) document.getElementById('popup-status').textContent = '팝업 통과';
+        // 커서·속성·role 없이 위임된 핸들러만 가진 글자 버튼 — 쿠팡 장바구니의 "삭제" 모양 (ABR-035)
+        if (e.target.closest('.del')) document.getElementById('del-status').textContent = '삭제됨';
       });
     </script>
   `);
-  await target.open(sid, { origin: originOf(shopServer), kind: 'browser', browser: 'chromium', headless: true });
+  await target.open(sid, { origin: originOf(shopServer), client: 'c1', kind: 'browser' });
   await target.act(sid, { kind: 'navigate', url: `${originOf(shopServer)}/checkout` });
 }, 60_000);
 
@@ -147,6 +154,37 @@ describe('snapshot — 규칙 1', () => {
     await target.act(sid, { kind: 'click', ref: refOf(snap.tree, 'clickable', '추가금액 없이 구매하기') });
     snap = await target.snapshot(sid);
     expect(snap.tree).toContain('- text "팝업 통과"'); // 클릭 결과는 기본 출력에 있어야 한다 (FWL-059)
+  }, 30_000);
+
+  it('표시가 전혀 없는 글자 버튼은 그 글자 줄의 ref로 누른다 — 숨은 영역의 글자는 나오지 않는다 (ABR-035)', async () => {
+    let snap = await target.snapshot(sid);
+    expect(snap.tree).not.toContain('숨은 삭제');
+    const line = snap.tree.split('\n').find((l) => l.startsWith('- text "삭제"'));
+    expect(line).toMatch(/^- text "삭제" \[ref=\d+:e\d+\]$/);
+    // 글자 하나만 품은 요소에만 ref가 붙는다 — 다른 요소와 섞인 글자는 가운데를 눌러도 그 글자가 아닐 수 있다
+    expect(snap.tree).toMatch(/^- text "카드 설명"$/m);
+    // 글자 줄의 ref는 요소 ref를 다 낸 뒤에 붙는다 — 요소 번호는 글자를 모으든 안 모으든 같다
+    const index = (l: string): number => Number(/\[ref=\d+:e(\d+)/.exec(l)?.[1]);
+    const lines = snap.tree.split('\n').filter((l) => l.includes('[ref='));
+    const lastElement = Math.max(...lines.filter((l) => !l.includes('- text "')).map(index));
+    const firstText = Math.min(...lines.filter((l) => l.includes('- text "')).map(index));
+    expect(firstText).toBeGreaterThan(lastElement);
+    await target.act(sid, { kind: 'click', ref: /\[ref=([^\]]+)\]/.exec(line ?? '')?.[1] as Ref });
+    snap = await target.snapshot(sid);
+    expect(snap.tree).toContain('- text "삭제됨"');
+  }, 30_000);
+
+  it('브라우저 기본 확인창은 취소하고 알린다 — acceptDialog를 준 클릭만 확인을 누른다 (ABR-036)', async () => {
+    const press = async (acceptDialog: boolean) => {
+      const snap = await target.snapshot(sid);
+      await target.act(sid, { kind: 'click', ref: refOf(snap.tree, 'button', '확인 삭제'), ...(acceptDialog ? { acceptDialog: true as const } : {}) });
+      return { dialogs: target.takeDialogs(sid), status: await target.extract(sid, '#confirm-status') };
+    };
+    expect(await press(false)).toEqual({ dialogs: [{ type: 'confirm', message: '정말 지울까요?', answer: 'dismissed' }], status: '안 지웠다' });
+    expect(await press(true)).toEqual({ dialogs: [{ type: 'confirm', message: '정말 지울까요?', answer: 'accepted' }], status: '지웠다' });
+    // 확인은 그 클릭에서 다음 호출 전까지만이다
+    expect(await press(false)).toEqual({ dialogs: [{ type: 'confirm', message: '정말 지울까요?', answer: 'dismissed' }], status: '안 지웠다' });
+    expect(target.takeDialogs(sid)).toEqual([]); // 한 번 알린 창은 다시 나오지 않는다
   }, 30_000);
 
   it('disabled·readonly가 트리에 보이고, 실제 타이핑이 keyup 검사를 통과시켜 다음 칸을 연다 (FWL-075)', async () => {
@@ -428,7 +466,9 @@ describe('page_image (FWL-062) — 규칙 1의 경계선을 픽셀에도 긋는�
     outerServer = await serve(
       `<body style="margin:0"><input placeholder="받는분" style="display:block;width:300px;height:40px;border:0"><iframe src="${originOf(innerServer)}/" style="display:block;width:400px;height:60px;border:0"></iframe></body>`,
     );
-    await target.open(isid, { origin: originOf(outerServer), kind: 'browser', browser: 'chromium', headless: true });
+    await target.open(isid, { origin: originOf(outerServer), client: 'c1', kind: 'browser' });
+    // 컨텍스트는 viewport를 강제하지 않는다 — 축소(FWL-066)를 재려면 이 테스트가 1920 뷰포트를 직접 만든다
+    await pool.get(isid)!.page.setViewportSize({ width: 1920, height: 1080 });
     await target.act(isid, { kind: 'navigate', url: `${originOf(outerServer)}/` });
   }, 60_000);
 
@@ -469,7 +509,7 @@ describe('page_tree 예산 (FWL-076) — 잘려도 몇 줄이 남았는지와 �
   beforeAll(async () => {
     const rows = Array.from({ length: 900 }, (_, i) => `<a href="/g/${i}">상품 ${i} 아주 좋은 상품입니다 어서오세요</a>`).join('');
     bigServer = await serve(`<h1>큰 목록</h1>${rows}`);
-    await target.open(bsid, { origin: originOf(bigServer), kind: 'browser', browser: 'chromium', headless: true });
+    await target.open(bsid, { origin: originOf(bigServer), client: 'c1', kind: 'browser' });
     await target.act(bsid, { kind: 'navigate', url: `${originOf(bigServer)}/` });
   }, 60_000);
 

@@ -11,10 +11,10 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import { PNG } from 'pngjs';
-import type { Ref, SessionId } from '@wallet/core';
-import { SPRITE_KEYPAD_GLYPHS } from '@wallet/core';
+import type { Ref, SessionId } from '@autoro/core';
+import { SPRITE_KEYPAD_GLYPHS } from '@autoro/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createBrowserPool, createPlaywrightTarget } from '@wallet/app';
+import { createBrowserPool, createPlaywrightTarget } from '@autoro/app';
 
 const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
 const SELECTOR = "img.kpd-data[role='button'][aria-label='{digit}']";
@@ -34,10 +34,10 @@ function originOf(server: Server): string {
   return `http://127.0.0.1:${port}`;
 }
 
-/** 실제 키패드처럼 순서가 섞여 있고, 7은 두 개다 — 지목이 모호한 경우를 만든다 */
-function digitButton(label: string): string {
+/** 실제 키패드처럼 순서가 섞여 있고, 7은 두 개다 — 지목이 모호한 경우를 만든다. out: 누른 숫자를 적는 칸 */
+function digitButton(label: string, out = 'out'): string {
   return `<img class="kpd-data" role="button" aria-label="${label}" src="${PIXEL}" width="40" height="40"
-    onclick="document.getElementById('out').textContent += '${label}'">`;
+    onclick="document.getElementById('${out}').textContent += '${label}'">`;
 }
 
 /**
@@ -59,15 +59,23 @@ function spritePage(broken: boolean): string {
 let padServer: Server;
 let pageServer: Server;
 let spriteServer: Server;
-const pool = createBrowserPool();
+const pool = createBrowserPool({ testLaunch: true });
 const target = createPlaywrightTarget(pool);
 const sid = 's_keypad' as SessionId;
 
 beforeAll(async () => {
-  padServer = await serve(`
-    <div id="kp">${['5', '2', '9', '0', '7', '4', '1', '8', '6', '3', '7'].map(digitButton).join('')}</div>
-    <span id="out"></span>
-  `);
+  // /clean은 숫자마다 버튼이 하나뿐인 키패드다 — 셀렉터 없이 찾는 경우 (ABR-032)
+  padServer = await new Promise<Server>((r) => {
+    const server = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(
+        (req.url ?? '').startsWith('/clean')
+          ? `<h3>보안 키패드</h3><div>${['5', '2', '9', '0', '7', '4', '1', '8', '6', '3'].map((d) => digitButton(d, 'clean-out')).join('')}</div><span id="clean-out"></span>`
+          : `<div id="kp">${['5', '2', '9', '0', '7', '4', '1', '8', '6', '3', '7'].map((d) => digitButton(d)).join('')}</div><span id="out"></span>`,
+      );
+    });
+    server.listen(0, '127.0.0.1', () => r(server));
+  });
   spriteServer = await new Promise<Server>((r) => {
     const server = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -84,11 +92,12 @@ beforeAll(async () => {
     <h1>결제 비밀번호</h1>
     <iframe title="키패드" src="${originOf(padServer)}/nppfs"></iframe>
     <iframe title="스프라이트 키패드" src="${originOf(spriteServer)}/sprite${q}"></iframe>
+    <iframe title="라벨 키패드" src="${originOf(padServer)}/clean"></iframe>
   `);
     });
     server.listen(0, '127.0.0.1', () => r(server));
   });
-  await target.open(sid, { origin: originOf(pageServer), kind: 'browser', browser: 'chromium', headless: true });
+  await target.open(sid, { origin: originOf(pageServer), client: 'c1', kind: 'browser' });
 }, 60_000);
 
 afterAll(async () => {
@@ -125,6 +134,58 @@ async function spriteRef(broken = false): Promise<Ref> {
   if (!m) throw new Error(`스프라이트 프레임 ref를 못 찾음:\n${snap.tree}`);
   return m[1] as Ref;
 }
+
+/** 라벨 키패드(숫자마다 버튼 하나) 프레임 안의 제목 ref */
+async function labeledRef(): Promise<Ref> {
+  await target.act(sid, { kind: 'navigate', url: `${originOf(pageServer)}/pay` });
+  const snap = await target.snapshot(sid);
+  const m = snap.tree.split('\n').find((l) => l.includes('heading "보안 키패드"'))?.match(/\[ref=([^\]]+)\]/);
+  if (!m) throw new Error(`라벨 키패드 ref를 못 찾음:\n${snap.tree}`);
+  return m[1] as Ref;
+}
+
+describe('keypad_auto — 셀렉터 없이 서버가 키를 찾는다 (ABR-032)', () => {
+  it('라벨이 숫자 하나인 버튼이 0–9 하나씩이면 그것을 PIN 순서대로 누른다', async () => {
+    const ref = await labeledRef();
+    const r = await target.act(sid, { kind: 'keypad_auto', ref, value: '4813' });
+    expect(await target.extract(sid, '#clean-out')).toBe('4813');
+    expect(r.role).toBe('heading');
+  }, 30_000);
+
+  it('스프라이트 키패드는 셀을 내장 템플릿으로 판독해 누른다', async () => {
+    const ref = await spriteRef();
+    // sprite-2 배치 7 3 0 8 / 4 9 6 2 / 5 1 → 4·9·5·1은 자리 4·5·8·9
+    await target.act(sid, { kind: 'keypad_auto', ref, value: '4951' });
+    expect(await target.extract(sid, '#cp-out')).toBe('4589');
+  }, 30_000);
+
+  it('글리프가 하나라도 안 맞으면 keypad_unresolved — 아무것도 누르지 않는다', async () => {
+    const ref = await spriteRef(true);
+    await expect(target.act(sid, { kind: 'keypad_auto', ref, value: '4951' })).rejects.toMatchObject({ code: 'keypad_unresolved' });
+    expect(await target.extract(sid, '#cp-out')).toBe('');
+  }, 30_000);
+
+  it('한 숫자의 버튼이 둘이면 어느 것도 누르지 않는다', async () => {
+    const ref = await freshRef();
+    await expect(target.act(sid, { kind: 'keypad_auto', ref, value: '48' })).rejects.toMatchObject({ code: 'keypad_unresolved' });
+    expect(await typed()).toBe('');
+  }, 30_000);
+
+  it('dry(Test Mode)는 끝까지 읽고 하나도 누르지 않는다 — 못 읽는 키패드는 그대로 keypad_unresolved', async () => {
+    await target.act(sid, { kind: 'keypad_auto', ref: await spriteRef(), value: '4951', dry: true });
+    expect(await target.extract(sid, '#cp-out')).toBe('');
+    await target.act(sid, { kind: 'keypad_auto', ref: await labeledRef(), value: '4813', dry: true });
+    expect(await target.extract(sid, '#clean-out')).toBe('');
+    await expect(target.act(sid, { kind: 'keypad_auto', ref: await spriteRef(true), value: '4951', dry: true })).rejects.toMatchObject({ code: 'keypad_unresolved' });
+  }, 30_000);
+
+  it('셀렉터를 준 키패드도 dry면 찾기만 한다', async () => {
+    await target.act(sid, { kind: 'keypad', ref: await freshRef(), digitSelector: SELECTOR, value: '4813', dry: true });
+    expect(await typed()).toBe('');
+    await target.act(sid, { kind: 'keypad_sprite', ref: await spriteRef(), ...SPRITE, value: '4951', dry: true });
+    expect(await target.extract(sid, '#cp-out')).toBe('');
+  }, 30_000);
+});
 
 describe('keypad — 서버가 숫자 버튼을 누른다', () => {
   it('자릿수마다 버튼을 순서대로 누른다 — ref는 프레임을 좁히는 데만 쓴다', async () => {

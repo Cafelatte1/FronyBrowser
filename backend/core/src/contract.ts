@@ -6,7 +6,7 @@
  */
 
 import type { KeypadResolver } from './keypad-sprite.js';
-import type { ApprovalToken, BrowserProfile, PageInfo, Ref, SessionId, TargetKind, SnapshotOptions } from './types.js';
+import type { ApprovalToken, PageInfo, Ref, SessionId, TargetKind, SnapshotOptions } from './types.js';
 
 // ─────────────────────────────────────────────────────────────
 // 세션
@@ -15,15 +15,14 @@ import type { ApprovalToken, BrowserProfile, PageInfo, Ref, SessionId, TargetKin
 export type SessionBeginRequest = {
   /**
    * 이 세션이 타겟하는 사이트의 origin (scheme+host[+port], 정확 일치). 필수.
-   * 세션 = origin 하나: 여기서 배타 리스·브라우저 프로필·주입할 로그인 세션이 정해진다.
+   * 세션 = origin 하나: 여기서 배타 리스·주입할 로그인 세션이 정해진다.
    * navigate는 이 origin 안에서만 허용된다. 페이지가 스스로 옮기는 리디렉트(PG·소셜 로그인·카드사)는 예외다.
    */
   readonly origin: string;
+  /** 세션의 주인 에이전트 이름 — 호출자가 정하는 역할 이름("groceries"). 인증이 아니라 협조하는 에이전트끼리의 소유 표시다 (ABR-014). PII 금지 — 감사 로그에 그대로 남는다 */
+  readonly agent: string;
   /** 타겟 종류. 기본 'browser'. 등록되지 않은 kind는 bad_request (FWL-037) */
   readonly kind?: TargetKind;
-  /** 브라우저 타겟의 프로필. 기본 chromium · headless. 사이트마다 어느 조합이 통하는지는 호출자(플레이북)가 안다 (2026-09-12 decided, FWL-055) */
-  readonly browser?: BrowserProfile;
-  readonly headless?: boolean;
   /** 호출자의 불투명 문자열. PII 금지. 감사 로그에 그대로 기록된다 */
   readonly traceId?: string;
   /**
@@ -41,7 +40,7 @@ export type SessionBeginResponse = {
 };
 
 /**
- * 세션 이어받기용 상태 조회 (FWL-008). 호출 클라이언트 소유 세션만 보인다.
+ * 세션 이어받기용 상태 조회 (FWL-008). 호출 클라이언트 소유 세션만 보이고, session_list는 에이전트 이름으로 한 번 더 거른다 (ABR-014).
  * URL은 값이 아니라 위치 정보지만, 값이 URL에 박힌 페이지에 대비해
  * egress 스크러버는 그대로 통과시킨다.
  */
@@ -52,9 +51,6 @@ export type SessionSummary = {
   /** begin에서 확정된 타겟 origin과 타겟 종류 */
   readonly origin: string;
   readonly kind: TargetKind;
-  /** 브라우저 타겟의 프로필. 다른 종류에서는 없다 */
-  readonly browser?: BrowserProfile;
-  readonly headless?: boolean;
 };
 
 export type SessionEndRequest = {
@@ -65,6 +61,9 @@ export type SessionEndRequest = {
    */
   readonly loggedIn?: boolean;
 };
+
+/** 이 에이전트 이름으로 시작한 세션만 돌려준다 (ABR-014) */
+export type SessionListRequest = { readonly agent: string };
 
 export type SessionListResponse = { readonly sessions: ReadonlyArray<SessionSummary> };
 
@@ -93,7 +92,9 @@ export type FillRequest = {
   readonly keypad?: KeypadSpec;
 };
 
+/** true: 서버가 키를 스스로 찾는다 (ABR-032). 객체는 서버가 혼자 못 읽는 키패드를 위한 호출자의 셀렉터다 */
 export type KeypadSpec =
+  | true
   | { readonly digitSelector: string }
   /** template: 운영자가 이 서버에 둔 글리프 템플릿 이름 (`keypads/<name>.json`, FWL-073). 없으면 내장 템플릿 */
   | { readonly keySelector: string; readonly cellSelector: string; readonly resolver: KeypadResolver; readonly template?: string };
@@ -102,6 +103,8 @@ export type KeypadSpec =
 export type FillResponse = {
   readonly filledFrom: string | null;
   readonly len: number;
+  /** Test Mode가 입력을 건너뛰었다 — grant는 검증·소모했지만 아무것도 입력하지 않았다 (ABR-030) */
+  readonly dryRun?: true;
 };
 
 export type ClickRequest = { readonly sessionId: SessionId; readonly ref: Ref };
@@ -138,19 +141,13 @@ export type ApprovalWaitResponse =
 // 금고
 // ─────────────────────────────────────────────────────────────
 
-/** 키 이름과 타입만. 값은 어떤 경우에도 나가지 않는다 */
+/**
+ * 키 이름·타입·grant·사이트만 — 값도 길이도 싣지 않는다. 사이트가 null인 키는 어느 사이트에서나 채운다.
+ * vaultOpen은 이 계정의 금고가 열려 있는지다. false면 keys는 비어 있고 금고 키 fill은 vault_not_open이다
+ */
 export type VaultListResponse = {
-  /**
-   * grant는 이 키를 채우려면 pay grant가 필요하다는 뜻, label은 운영자가 붙인 이름이다. 둘 다 값이 아니다.
-   * public=true인 항목만 value가 함께 실린다 (FWL-080) — 운영자가 내보내도 된다고 표시한 값이다
-   */
-  readonly keys: ReadonlyArray<{
-    readonly name: string; readonly type: string;
-    readonly grant: boolean; readonly public: boolean; readonly label: string;
-    readonly value?: string;
-  }>;
+  readonly vaultOpen: boolean;
+  /** Test Mode가 켜져 있다 — grant 키의 fill은 입력하지 않는다 (ABR-030). 금고가 없는 계정은 늘 false다 */
+  readonly testMode: boolean;
+  readonly keys: ReadonlyArray<{ name: string; type: string; grant: boolean; site: string | null }>;
 };
-
-/** admin 클라이언트만 호출할 수 있다. MCP 도구로 노출하지 않는다 (8.4) */
-export type VaultUnlockRequest = { readonly passphrase: string };
-export type VaultUnlockResponse = { readonly ttlMs: number };

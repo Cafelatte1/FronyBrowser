@@ -1,0 +1,29 @@
+---
+paths:
+  - "backend/core/src/vault*.ts"
+  - "backend/core/src/grant.ts"
+  - "backend/core/src/approval.ts"
+  - "backend/core/src/resolve.ts"
+  - "backend/core/src/test-mode.ts"
+  - "backend/core/src/keypad-*.ts"
+  - "backend/api/src/vault-*.ts"
+  - "backend/api/vault-console/**"
+  - "backend/api/src/handlers/**"
+  - "backend/cli/src/**"
+  - "scripts/deploy.ps1"
+  - "backend/test/**/vault*.test.ts"
+  - "backend/test/**/keypad*.test.ts"
+  - "backend/test/unit/core/grant.test.ts"
+---
+# The vault, approvals and pay grants
+- The vault opens only for `AUTORO_VAULT_ACCOUNT`, the operator's own company, from `vault.enc` under a passphrase stored nowhere and salted from `AUTORO_STATE_KEY`; every other account's fills answer `vault_not_open`, and a changed `AUTORO_STATE_KEY` locks the file for good (ABR-024, ABR-027)
+- A platform key (`<platform>.login.*`, `.pay.pin`) is typed only into a frame on its site and an OAuth key only on its provider's sign-in origin, else `origin_not_permitted`; the session's origin alone never lets a key through, except a `grant`-flagged key, which may go into another domain's frame while the session is on its site; Personal, Card and Passport keys go to any site (ABR-020, ABR-028, ABR-045, 2026-10-16)
+- An opened vault locks itself after `AUTORO_VAULT_TTL`, checked whenever it is read, never by a timer; `scripts\deploy.ps1` hands it to the new process without extending it, and any other restart, a crash or a reboot leaves it locked until an unlock on its page (ABR-029, FWL-042)
+- The vault page answers only on the WS channel's tailnet port, keeps a working passphrase in the tab's memory and never in browser storage, and runs only its own script under its CSP (ABR-025, ABR-026, ABR-028)
+- A key carrying the vault's `grant` flag is never filled without a pay grant, and the grant is consumed only after the fill succeeds (rule 13, ABR-032)
+- A grant whose segments are not canonical base64url (no `=`, no whitespace, unused bits zero) is `malformed`, and single use is recorded by the decoded signature bytes, never the token string (ABR-045)
+- The pay grant is the token FronyShopping issues, contract in `docs/pay-grant.md`, signed with the shared `AUTORO_GRANT_KEY`; without the key a grant-flagged fill answers `grant_invalid` (rule 13)
+- Approval never falls back automatically and never goes through MCP elicitation — the confirmation would pass through the very model that is untrusted (rule 9)
+- Test Mode is a server-wide switch kept in `test-mode.json`, never an env var; the agent is told (`testMode`, `dryRun: true`), and a held key answers `key_held` (FWL-035, FWL-056, ABR-028, ABR-030)
+- The server finds keypad digits itself — one-digit labels, else exact glyph matches against a template in `keypads/<name>.json` — each digit exactly once, or answers `keypad_unresolved` with nothing pressed (FWL-033, FWL-073, ABR-032)
+- There is no server-side policy file: amount checks and the selectors of a keypad the server cannot read are the caller's (FWL-055)

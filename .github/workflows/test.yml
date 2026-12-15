@@ -1,0 +1,20 @@
+# The server runs on Windows 11 (a Frony home server), so the suite runs on a Windows runner.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npx patchright install chromium
+      - run: npm run typecheck
+      - run: npm test

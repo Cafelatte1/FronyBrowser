@@ -1,5 +1,5 @@
 /**
- * 입구 무관 공통 처리. MCP·내부 HTTP 어느 쪽으로 들어와도 여기로 모인다.
+ * 도구 호출의 공통 처리. MCP 입구가 받은 호출이 여기로 모인다.
  *
  * 반환은 전부 `Result<T>` 평문이고, 입구가 egress.scrub()을 통과시킨다.
  * 값이 응답에 실리는 경로는 이 파일에 존재하지 않는다 — fill은 키 이름과
@@ -9,54 +9,70 @@
 import type {
   ActionTarget,
   Audit,
+  DialogSeen,
   FillResponse,
   Result,
   SessionBeginRequest,
   SessionBeginResponse,
   SessionId,
+  SessionListRequest,
   SessionListResponse,
   SessionStatusResponse,
   SessionStore,
   SessionSummary,
   SnapshotBody,
+  TestMode,
   Vault,
   VaultListResponse,
+  VaultStore,
   Session,
-} from '@wallet/core';
-import { KeyNotFoundError, VaultLockedError, fail, failFromUnknown, findKeys, markGrantUsed, resolve, verifyPayGrant, writeUnlockHandoff } from '@wallet/core';
-import type { BrowserProfile, Cipher, GlyphSet, KeypadSpec, LaunchProfile, OriginProfiles, PageImage, Ref, SnapshotOptions, TargetKind, TestMode } from '@wallet/core';
-import { TEMPLATE_NAME, isBrowserProfile } from '@wallet/core';
-import { TargetError, baseDomain } from '@wallet/app';
+} from '@autoro/core';
+import { KeyNotFoundError, createVault, fail, failFromUnknown, findKeys, markGrantUsed, resolve, verifyPayGrant } from '@autoro/core';
+import type { GlyphSet, KeypadSpec, LaunchProfile, PageImage, Ref, SnapshotOptions, TargetKind } from '@autoro/core';
+import { TEMPLATE_NAME } from '@autoro/core';
+import { TargetError, baseDomain } from '@autoro/app';
 
 export type HandlerDeps = {
-  readonly vault: Vault;
+  /** 계정별 금고 (ABR-019). 호출 계정의 금고만 쓴다 */
+  readonly vaults: VaultStore;
   readonly sessions: SessionStore;
   /** kind별 ActionTarget. 'browser'는 필수; session_begin이 요청한 kind에 타겟이 없으면 bad_request */
   readonly targets: ReadonlyMap<TargetKind, ActionTarget>;
   readonly audit: Audit;
   /** grant 플래그 키가 있으면 fill이 이 키로 검증한다; 없으면 grant 키 fill은 grant_invalid(fail-closed) */
   readonly grantKey?: string | null;
-  /** 켜져 있으면 grant 플래그 키의 fill이 입력만 건너뛰고, 보류 키의 fill은 key_held로 거부된다 (FWL-035/056). 없으면 꺼진 것 */
+  /** 켜져 있으면 grant 키의 fill이 검증·소모까지 하고 입력만 건너뛰고, 보류 키의 fill은 key_held로 거부된다 (FWL-035/056). 없으면 꺼진 것 */
   readonly testMode?: TestMode;
-  /** unlock 인계 파일 경로 (FWL-042). 없으면 vault_handoff는 거부된다 */
-  readonly handoffFile?: string;
-  /** origin별로 로그인까지 갔던 기동 조합 (FWL-065). 없으면 호출자 말을 그대로 따른다 — 기억도 검사도 없다 */
-  readonly originProfiles?: OriginProfiles;
-  readonly handoffCipher?: Cipher;
+  /**
+   * 새 세션을 받을 여유가 있는가 (ABR-019). 세션 수 상한 대신 머신의 가용 메모리로 판단한다 — 세션 10개가
+   * 이전 홈서버(16GB)의 가용 메모리를 6.4GB에서 2.4GB로 끌어내렸다(2026-10-09 실측). 없으면 늘 받는다
+   */
+  readonly hasRoom?: () => boolean;
+  /** 이 계정의 그 사이트 저장 로그인을 지운다 (ABR-019). 지운 파일이 있었는지를 돌려준다 */
+  readonly clearStoredLogin?: (client: string, origin: string) => boolean;
   /** 이름 → 스프라이트 키패드 글리프 템플릿 (FWL-073). 없으면 `keypad.template`을 댄 fill은 전부 bad_request */
   readonly keypadTemplates?: (name: string) => GlyphSet | undefined;
 };
 
+/** 호출 계정 — 게이트웨이가 보증한 계정 id (ABR-019). 세션·금고·저장 로그인의 경계다 */
 export type Caller = { readonly client: string };
+
+/** 금고가 열려 있지 않은 계정이 플레이스홀더 없는 값을 채울 때 쓰는 빈 금고 */
+const EMPTY_VAULT: Vault = createVault(new Map());
 
 function toFailure(e: unknown): ReturnType<typeof fail> {
   if (e instanceof TargetError) return fail(e.code, e.code);
-  if (e instanceof VaultLockedError) return fail('vault_locked', 'unlock required');
   // 없는 키도 origin_not_permitted로 답한다 — 구분되면 금고 내용을 탐색당한다 (8.3)
   if (e instanceof KeyNotFoundError) return fail('origin_not_permitted', 'not permitted');
   return failFromUnknown('timeout', e);
 }
 
+/** 에이전트 이름 (ABR-014) — 앞뒤 공백을 걷은 1~64자. 아니면 null */
+function agentName(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const name = v.trim();
+  return name.length >= 1 && name.length <= 64 ? name : null;
+}
 
 function isExactOrigin(s: string): boolean {
   try {
@@ -66,8 +82,6 @@ function isExactOrigin(s: string): boolean {
     return false;
   }
 }
-
-const BROWSER_PROFILES: ReadonlyArray<BrowserProfile> = ['chromium', 'chrome'];
 
 const IP_LITERAL = /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\])$/i;
 
@@ -84,16 +98,25 @@ function sameSite(a: string, b: string): boolean {
   return baseDomain(ua.hostname) === baseDomain(ub.hostname);
 }
 
+/** 금고 항목의 사이트에 그 origin이 속하는가 — 사이트가 없는 키는 어디든 속한다. 프레임 origin은 'null'일 수도 있어 URL이 아니면 아니라고 답한다 */
+function onSite(site: string | null, origin: string): boolean {
+  if (site === null) return true;
+  try {
+    return sameSite(site, origin);
+  } catch {
+    return false;
+  }
+}
+
 export function createHandlers(deps: HandlerDeps) {
-  const { vault, sessions, targets, audit } = deps;
+  const { vaults, sessions, targets, audit } = deps;
   if (!targets.has('browser')) throw new Error('no ActionTarget registered for kind "browser"');
   function targetOf(s: { readonly kind: TargetKind }): ActionTarget {
     const t = targets.get(s.kind);
     if (!t) throw new Error(`no ActionTarget registered for kind "${s.kind}"`); // 기동 검사로 막혀 있다
     return t;
   }
-  let vaultWasOpen = !vault.locked;
-  /** 이미 쓴 pay grant. 1회용이므로 여기에 쌓이고, exp 5분이라 재사용 창 자체가 짧다 */
+  /** 이미 쓴 pay grant의 서명(hex) — 토큰 철자가 아니다 (ABR-045). 1회용이므로 여기에 쌓이고, exp 5분이라 재사용 창 자체가 짧다 */
   const usedGrants = new Set<string>();
 
   function session(caller: Caller, id: SessionId): Result<{ session: Session }> {
@@ -111,7 +134,6 @@ export function createHandlers(deps: HandlerDeps) {
       ttlRemainingMs: Math.max(0, s.expiresAt - Date.now()),
       origin: s.origin,
       kind: s.kind,
-      ...(isBrowserProfile(s.profile) ? { browser: s.profile.browser, headless: s.profile.headless } : {}),
     };
   }
 
@@ -123,34 +145,45 @@ export function createHandlers(deps: HandlerDeps) {
     };
   }
 
+  // 서버가 이미 답한 브라우저 기본 대화상자 (ABR-036) — 응답에 실어야 에이전트가 취소된 confirm을 알고 다시 누른다.
+  // 감사에는 종류와 답만 남긴다. 문구는 사이트 글이다
+  function dialogsOf(target: ActionTarget, s: Session, caller: Caller): { dialogs?: ReadonlyArray<DialogSeen> } {
+    const seen = target.takeDialogs(s.id);
+    for (const d of seen) audit.append({ evt: 'dialog', ...baseAudit(s, caller), origin: null, type: d.type, answer: d.answer });
+    return seen.length > 0 ? { dialogs: seen } : {};
+  }
+
   return {
-    async session_begin(caller: Caller, req: SessionBeginRequest): Promise<Result<SessionBeginResponse>> {
+    async session_begin(caller: Caller, raw: SessionBeginRequest): Promise<Result<SessionBeginResponse>> {
+      const agent = agentName(raw.agent);
+      if (agent === null) return fail('bad_request', 'agent must be a name of 1 to 64 characters');
+      const req: SessionBeginRequest = { ...raw, agent };
       // 세션 = 타겟 origin 하나. 정확한 origin만 받는다 — 경로·와일드카드가 섞이면 리스 단위가 흐려진다
       if (typeof req.origin !== 'string' || !isExactOrigin(req.origin)) {
         return fail('bad_request', 'origin must be an exact http(s) origin');
       }
       const kind = req.kind ?? 'browser';
       if (!targets.has(kind)) return fail('bad_request', `unknown target kind "${kind}"`);
-      if (req.browser !== undefined && !BROWSER_PROFILES.includes(req.browser)) return fail('bad_request', 'browser must be "chromium" or "chrome"');
-      // 호출자가 고른다 — 사이트별 조합은 플레이북 지식이다 (FWL-055). chrome/headful을 못 띄우면 browser_unavailable로 그대로 실패한다
-      const wanted: LaunchProfile = kind === 'browser'
-        ? { kind, browser: req.browser ?? 'chromium', headless: req.headless ?? true }
-        : { kind };
-      // 호출자가 조합을 말하지 않았을 때만, 이 origin이 로그인까지 갔던 조합으로 채운다 (FWL-065, FWL-067).
-      // 지목한 조합을 거부하지는 않는다 — 기억은 관찰값이고 호출자의 플레이북이 선언값이다.
-      // 파생값이 선언값을 막으면 사이트 정책이 바뀐 날 되돌릴 방법이 없어진다
-      let profile = wanted;
-      if (isBrowserProfile(wanted) && req.browser === undefined && req.headless === undefined) {
-        const remembered = deps.originProfiles?.get(req.origin);
-        if (remembered) profile = { kind: 'browser', browser: remembered.browser, headless: remembered.headless };
+      const profile: LaunchProfile = { kind };
+      // 세션 수가 아니라 머신의 여유로 거절한다 (ABR-019) — 다른 세션이 끝나면 풀리므로 재시도할 수 있다
+      // 거절도 남긴다 (ABR-031) — 없으면 '응답을 못 받았다'와 '거절당했다'를 감사로그로 가를 수 없다
+      const refused = (code: 'session_limit' | 'agent_session_open' | 'lease_conflict') =>
+        audit.append({ evt: 'action_failed', ...baseAudit(null, caller), origin: req.origin, kind: 'session_begin', code, agent });
+      if (deps.hasRoom && !deps.hasRoom()) {
+        refused('session_limit');
+        return fail('session_limit', 'the browser server is short of memory; try again in a few minutes');
       }
       const begun = sessions.begin(caller.client, req, profile);
       if (!begun.ok) {
-        return begun.code === 'lease_conflict'
-          ? fail('lease_conflict', 'origin held by another client\'s session')
-          : fail('session_limit', 'too many concurrent sessions');
+        refused(begun.code);
+        switch (begun.code) {
+          case 'agent_session_open':
+            return fail('agent_session_open', `agent "${agent}" already has a session on ${begun.open.origin} (${begun.open.id}); end it with session_end first`);
+          case 'lease_conflict':
+            return fail('lease_conflict', `origin held by agent "${begun.holder.agent}"`);
+        }
       }
-      // 같은 클라이언트의 이전 세션을 이어받았다 (FWL-036) — 컨텍스트를 닫고 종료를 남긴다. 쿠키는 재저장하지 않는다
+      // 같은 에이전트가 쥐고 있던 이전 세션을 이어받았다 (FWL-036) — 컨텍스트를 닫고 종료를 남긴다. 쿠키는 재저장하지 않는다
       if (begun.replaced) {
         const old = begun.replaced;
         await targetOf(old).close(old.id).catch(() => {});
@@ -159,23 +192,19 @@ export function createHandlers(deps: HandlerDeps) {
       const target = targetOf(begun.session);
       let opened: { readonly storedLogin: boolean };
       try {
-        opened = await target.open(begun.session.id, { origin: req.origin, ...profile });
+        opened = await target.open(begun.session.id, { origin: req.origin, client: caller.client, ...profile });
       } catch (e) {
         sessions.end(begun.session.id, 'error');
         const f = toFailure(e);
-        // 기억한 조합이 아예 뜨지 못하면 기억을 버린다 (FWL-065) — 크롬이 사라진 경우 등.
-        // 여기 닿는 시점에 기억이 있다면 profile은 반드시 그 기억과 같다 (다르면 위에서 이미 거절했다)
-        if (f.error.code === 'browser_unavailable') deps.originProfiles?.forget(req.origin);
         // 세션 시작 실패도 남긴다 (FWL-063). 없으면 browser_unavailable의 원인이 어디에도 안 남아
-        // 운영자가 Chrome을 고쳐야 하는지 로그온을 해야 하는지 알 길이 없다.
-        // reason은 분류값이고 예외 메시지가 아니다 (규칙 5) — profile과 짝지어야 뜻이 산다
+        // 운영자가 Chrome을 설치해야 하는지 다른 무엇을 고쳐야 하는지 알 길이 없다.
+        // reason은 분류값이고 예외 메시지가 아니다 (규칙 5)
         audit.append({
           evt: 'action_failed',
           ...baseAudit(begun.session, caller),
           origin: req.origin,
           kind: 'session_begin',
           code: f.error.code,
-          profile,
           reason: e instanceof TargetError ? (e.reason ?? null) : null,
         });
         return f;
@@ -185,7 +214,7 @@ export function createHandlers(deps: HandlerDeps) {
         ...baseAudit(begun.session, caller),
         origin: req.origin,
         kind: profile.kind,
-        profile,
+        agent,
         onApproval: req.onApproval ?? null,
       });
       // 실제 로그인 여부는 에이전트가 스냅샷으로 판단한다 (FWL-046) — 서버는 저장 컨텍스트를 주입했는지만 안다
@@ -198,12 +227,6 @@ export function createHandlers(deps: HandlerDeps) {
      * 로그인 쿠키는 재저장하지 않는다 — 단언 없는 종료다 (FWL-026)
      */
     async sweep_expired(): Promise<void> {
-      // 금고 TTL 만료는 접근 시점에 게으르게 판정된다 — 여기서 열림→잠김 전이를 잡아 감사에 남긴다
-      const open = !vault.locked;
-      if (vaultWasOpen && !open) {
-        audit.append({ evt: 'vault_lock', sid: null, client: null, traceId: null, origin: null, reason: 'ttl' });
-      }
-      vaultWasOpen = open;
       for (const s of sessions.sweepExpired()) {
         await targetOf(s).close(s.id).catch(() => {});
         audit.append({ evt: 'session_end', sid: s.id, client: s.client, traceId: s.request.traceId ?? null, origin: s.origin, reason: 'ttl' });
@@ -211,8 +234,13 @@ export function createHandlers(deps: HandlerDeps) {
     },
 
     /** 이어받기용 — sessionId를 잃은 에이전트가 자기 세션을 되찾는다 (FWL-008) */
-    async session_list(caller: Caller): Promise<Result<SessionListResponse>> {
-      const sessions = deps.sessions.listByClient(caller.client).map((s) => summarize(s));
+    async session_list(caller: Caller, req: SessionListRequest): Promise<Result<SessionListResponse>> {
+      const agent = agentName(req.agent);
+      if (agent === null) return fail('bad_request', 'agent must be a name of 1 to 64 characters');
+      const sessions = deps.sessions
+        .listByClient(caller.client)
+        .filter((s) => s.agent === agent)
+        .map((s) => summarize(s));
       return { ok: true, sessions };
     },
 
@@ -238,14 +266,6 @@ export function createHandlers(deps: HandlerDeps) {
       const target = targetOf(found.session);
       sessions.end(id, 'normal');
       await target.close(id, { persist: loggedIn === true }).catch(() => {});
-      // 로그인까지 갔다 = 이 조합이 차단당하지 않았다 (FWL-065). 쿠키를 덮어쓸 때 이미 믿는 단언을 같은 자리에서 한 번 더 쓴다.
-      // 단, 호출자가 스스로 고른 조합만 배운다 — 아무도 고르지 않은 기본값은 아무것도 증명하지 않는다.
-      // keepalive가 그 경우다: 조합을 생략하고 열어서 `loggedIn` 자리에 "홈이 열렸다"를 싣는데,
-      // 쿠팡 홈은 헤드리스로도 열린다 (2026-09-13 실측) — 이 단서가 없으면 keepalive가 틀린 조합을 굳혀 버린다
-      const chosen = found.session.request.browser !== undefined || found.session.request.headless !== undefined;
-      if (loggedIn === true && chosen && isBrowserProfile(found.session.profile)) {
-        deps.originProfiles?.remember(found.session.origin, found.session.profile);
-      }
       audit.append({
         evt: 'session_end',
         ...baseAudit(found.session, caller),
@@ -274,7 +294,7 @@ export function createHandlers(deps: HandlerDeps) {
       }
     },
 
-    async page_tree(caller: Caller, id: SessionId, opts: SnapshotOptions = {}): Promise<Result<{ snapshot: SnapshotBody }>> {
+    async page_tree(caller: Caller, id: SessionId, opts: SnapshotOptions = {}): Promise<Result<{ snapshot: SnapshotBody; dialogs?: ReadonlyArray<DialogSeen> }>> {
       const found = session(caller, id);
       if (!found.ok) return found;
       const target = targetOf(found.session);
@@ -291,7 +311,7 @@ export function createHandlers(deps: HandlerDeps) {
           raw: opts.raw === true,
           chars: snap.tree.length, // 트리가 예산에 닿는 페이지가 실제로 얼마나 되는지 (FWL-076). 길이지 내용이 아니다
         });
-        return { ok: true, snapshot: snap };
+        return { ok: true, snapshot: snap, ...dialogsOf(target, found.session, caller) };
       } catch (e) {
         const f = toFailure(e);
         audit.append({
@@ -333,7 +353,7 @@ export function createHandlers(deps: HandlerDeps) {
       }
     },
 
-    async navigate(caller: Caller, id: SessionId, url: string): Promise<Result<{ url: string }>> {
+    async navigate(caller: Caller, id: SessionId, url: string): Promise<Result<{ url: string; dialogs?: ReadonlyArray<DialogSeen> }>> {
       const found = session(caller, id);
       if (!found.ok) return found;
       const target = targetOf(found.session);
@@ -361,7 +381,7 @@ export function createHandlers(deps: HandlerDeps) {
       try {
         const r = await target.act(id, { kind: 'navigate', url });
         audit.append({ evt: 'navigate', ...baseAudit(found.session, caller), origin, url: logged });
-        return { ok: true, url: r.url };
+        return { ok: true, url: r.url, ...dialogsOf(target, found.session, caller) };
       } catch (e) {
         const f = toFailure(e);
         audit.append({ evt: 'action_failed', ...baseAudit(found.session, caller), origin, kind: 'navigate', code: f.error.code });
@@ -398,6 +418,14 @@ export function createHandlers(deps: HandlerDeps) {
         return failed(e, null); // origin을 못 읽은 실패다 — 프레임 origin이 없다
       }
 
+      // 금고는 호출 계정의 것만 쓴다 (ABR-019). 플레이스홀더가 있는데 금고가 열려 있지 않으면 사용자가 열어야 한다 —
+      // 금고가 있는 계정은 운영자의 것 하나다 (ABR-024)
+      const opened = vaults.of(caller.client);
+      if (keys.length > 0 && opened === undefined) {
+        audit.append({ evt: 'policy_denied', ...baseAudit(found.session, caller), origin: frameOrigin, key: keys[0] ?? null, rule: 'vault_not_open' });
+        return fail('vault_not_open', 'the vault is not open');
+      }
+      const vault = opened ?? EMPTY_VAULT;
       let resolved;
       try {
         resolved = resolve(value, vault);
@@ -416,6 +444,21 @@ export function createHandlers(deps: HandlerDeps) {
         return failed(e, frameOrigin);
       }
 
+      // 사이트가 있는 키는 값이 실제로 들어갈 프레임이 그 사이트일 때만 넣는다 (ABR-020, ABR-045) — 쇼핑몰 세션에서 넘어간
+      // Google 로그인 화면의 Google 키도 이 경우다. 사이트가 없는 Personal·Card·Passport 키는 어디서나 (ABR-028).
+      // 예외는 grant 플래그 키 하나다 — PG의 다른 도메인 iframe에 들어가는 쇼핑몰의 결제 PIN은 세션이 그 사이트면 넣는다.
+      // 세션 origin은 바뀌지 않고 페이지의 리다이렉트는 막지 않으므로(FWL-069), grant가 그 입력을 묶지 않는 키는 세션만으로 보내지 않는다.
+      // 프레임 origin은 브라우저에서 읽은 것이다 (규칙 4)
+      const offSite = keys.find((k) => {
+        const entry = vault.get(k);
+        if (entry === undefined || onSite(entry.site, frameOrigin)) return false;
+        return !(entry.grant && onSite(entry.site, found.session.origin));
+      });
+      if (offSite !== undefined) {
+        audit.append({ evt: 'policy_denied', ...baseAudit(found.session, caller), origin: frameOrigin, key: offSite, rule: 'site_mismatch' });
+        return fail('origin_not_permitted', 'this vault key belongs to another site');
+      }
+
       // 보안 키패드 — 값을 채우는 게 아니라 서버가 숫자 버튼을 누른다. 셀렉터는 호출자가 넘긴다 (FWL-033/038, FWL-055)
       let glyphs: GlyphSet | undefined;
       if (keypad !== undefined) {
@@ -432,7 +475,7 @@ export function createHandlers(deps: HandlerDeps) {
           });
           return fail('bad_request', 'keypad value must be digits');
         }
-        if (!('digitSelector' in keypad) && keypad.template !== undefined) {
+        if (keypad !== true && !('digitSelector' in keypad) && keypad.template !== undefined) {
           // 템플릿은 운영자가 이 서버에 둔 파일이다 (FWL-073). 없으면 호출자 쪽 문제로 답한다 —
           // 판독 실패(keypad_unresolved)와 섞이면 셀렉터를 고칠지 템플릿을 만들지 알 수 없다
           if (!TEMPLATE_NAME.test(keypad.template)) return fail('bad_request', 'keypad template name must be lowercase letters, digits and hyphens');
@@ -441,26 +484,22 @@ export function createHandlers(deps: HandlerDeps) {
         }
       }
 
-      // Test Mode 보류 키 (FWL-056). PIN 스킵은 에이전트가 눈치채지 못하도록 일부러 감추지만,
-      // 보류는 빈 칸을 제출시키는 대신 주행을 멈추라는 뜻이라 에러로 돌려준다
+      // Test Mode 보류 키 (FWL-056). PIN 건너뛰기는 에이전트가 모르게 감추지만, 보류는 빈 칸을 제출시키는 대신
+      // 주행을 멈추라는 뜻이라 에러로 돌려준다
       if (deps.testMode?.get() === true) {
         const held = deps.testMode.held();
         const heldKey = keys.find((k) => held.includes(k));
         if (heldKey !== undefined) {
-          audit.append({
-            evt: 'policy_denied',
-            ...baseAudit(found.session, caller),
-            origin: frameOrigin,
-            key: heldKey,
-            rule: 'key_held',
-          });
+          audit.append({ evt: 'policy_denied', ...baseAudit(found.session, caller), origin: frameOrigin, key: heldKey, rule: 'key_held' });
           return fail('key_held', 'key held back from test runs');
         }
       }
 
       // 볼트에서 grant 플래그가 켜진 키 — grant 발급자의 grant가 있어야 채운다 (규칙 13).
-      // resolve가 통과했으니 금고는 열려 있고 키도 전부 있다
+      // resolve가 통과했으니 키는 전부 있다
       const grantNeededFor = keys.find((k) => vault.get(k)?.grant === true) ?? null;
+      // grant를 발급한 쪽의 거래 — 에이전트가 traceId를 안 넘겨도 PIN 입력이 그 거래와 이어진다 (ABR-034)
+      let grantTxn: string | null = null;
 
       // grant는 fill 1회당 한 번만 검증한다 — 1회용이라 키마다 검증하면 두 번째 키에서 reused가 된다
       if (grantNeededFor !== null) {
@@ -492,20 +531,26 @@ export function createHandlers(deps: HandlerDeps) {
           denied(verdict.reason);
           return fail('grant_invalid', 'pay grant rejected');
         }
+        grantTxn = verdict.payload.txn_id;
       }
 
       // Test Mode: grant 키는 여기까지(세션·grant·키패드 규칙) 전부 통과한 뒤 입력만 건너뛴다 (FWL-035).
-      // 응답은 실제 fill과 같아야 한다 — 주행 중인 에이전트가 Test Mode임을 알 수 없어야 한다
-      const dry = grantNeededFor !== null && (deps.testMode?.get() ?? false);
-      if (!dry) {
+      // 키패드는 끝까지 읽되 누르지 않는다 (ABR-032) — 리허설이 판독까지 검증하고, 못 읽으면 keypad_unresolved로 알린다.
+      // 응답이 dryRun으로 알린다 (ABR-030) — 모르는 에이전트는 비어 있는 PIN 칸 앞에서 다시 채우다 grant_invalid를 맞고,
+      // 일어나지 않은 구매를 보고할 수도 있다
+      const dry = grantNeededFor !== null && deps.testMode?.get() === true;
+      const dryFlag = dry ? { dry: true as const } : {};
+      if (!dry || keypad !== undefined) {
         try {
           const r = await target.act(
             id,
             keypad === undefined
               ? { kind: 'fill', ref, value: resolved.value }
-              : 'digitSelector' in keypad
-                ? { kind: 'keypad', ref, digitSelector: keypad.digitSelector, value: resolved.value }
-                : { kind: 'keypad_sprite', ref, keySelector: keypad.keySelector, cellSelector: keypad.cellSelector, resolver: keypad.resolver, ...(glyphs ? { glyphs } : {}), value: resolved.value },
+              : keypad === true
+                ? { kind: 'keypad_auto', ref, value: resolved.value, ...dryFlag }
+                : 'digitSelector' in keypad
+                  ? { kind: 'keypad', ref, digitSelector: keypad.digitSelector, value: resolved.value, ...dryFlag }
+                  : { kind: 'keypad_sprite', ref, keySelector: keypad.keySelector, cellSelector: keypad.cellSelector, resolver: keypad.resolver, ...(glyphs ? { glyphs } : {}), value: resolved.value, ...dryFlag },
           );
           filledRole = r.role ?? null;
         } catch (e) {
@@ -525,14 +570,15 @@ export function createHandlers(deps: HandlerDeps) {
         ref: String(ref),
         role: filledRole,
         mode: keypad !== undefined ? 'keypad' : 'text',
-        ...(keypad !== undefined && !('digitSelector' in keypad) ? { resolver: keypad.resolver, ...(keypad.template !== undefined ? { template: keypad.template } : {}) } : {}),
-        ...(grantNeededFor !== null ? { grant: true } : {}),
-        ...(dry ? { dry: true } : {}), // Test Mode는 감사로그에만 드러난다 — 응답에는 절대 싣지 않는다. 필드 이름은 기록된 사실이라 그대로 둔다
+        ...(keypad === true ? { resolver: 'auto' } : {}),
+        ...(keypad !== undefined && keypad !== true && !('digitSelector' in keypad) ? { resolver: keypad.resolver, ...(keypad.template !== undefined ? { template: keypad.template } : {}) } : {}),
+        ...(grantNeededFor !== null ? { grant: true, txn: grantTxn } : {}),
+        ...(dry ? { dry: true } : {}), // 필드 이름은 기록된 사실이라 그대로 둔다 — 응답에서는 dryRun이다
       });
-      return { ok: true, filledFrom: keys[0] ?? null, len: resolved.value.length };
+      return { ok: true, filledFrom: keys[0] ?? null, len: resolved.value.length, ...(dry ? { dryRun: true as const } : {}) };
     },
 
-    async click(caller: Caller, id: SessionId, ref: Ref): Promise<Result<{ url: string }>> {
+    async click(caller: Caller, id: SessionId, ref: Ref, acceptDialog = false): Promise<Result<{ url: string; dialogs?: ReadonlyArray<DialogSeen> }>> {
       const found = session(caller, id);
       if (!found.ok) return found;
       const target = targetOf(found.session);
@@ -546,9 +592,9 @@ export function createHandlers(deps: HandlerDeps) {
       }
 
       try {
-        const r = await target.act(id, { kind: 'click', ref });
+        const r = await target.act(id, { kind: 'click', ref, ...(acceptDialog ? { acceptDialog: true as const } : {}) });
         audit.append({ evt: 'click', ...baseAudit(found.session, caller), origin, ref: String(ref), role: r.role ?? null });
-        return { ok: true, url: r.url };
+        return { ok: true, url: r.url, ...dialogsOf(target, found.session, caller) };
       } catch (e) {
         const f = toFailure(e);
         audit.append({ evt: 'action_failed', ...baseAudit(found.session, caller), origin, kind: 'click', ref: String(ref), code: f.error.code });
@@ -556,14 +602,14 @@ export function createHandlers(deps: HandlerDeps) {
       }
     },
 
-    async select(caller: Caller, id: SessionId, ref: Ref, option: string): Promise<Result<{ url: string }>> {
+    async select(caller: Caller, id: SessionId, ref: Ref, option: string): Promise<Result<{ url: string; dialogs?: ReadonlyArray<DialogSeen> }>> {
       const found = session(caller, id);
       if (!found.ok) return found;
       const target = targetOf(found.session);
       try {
         const r = await target.act(id, { kind: 'select', ref, option });
         audit.append({ evt: 'select', ...baseAudit(found.session, caller), origin: null, ref: String(ref), role: r.role ?? null });
-        return { ok: true, url: r.url };
+        return { ok: true, url: r.url, ...dialogsOf(target, found.session, caller) };
       } catch (e) {
         const f = toFailure(e);
         audit.append({ evt: 'action_failed', ...baseAudit(found.session, caller), origin: null, kind: 'select', ref: String(ref), code: f.error.code });
@@ -604,53 +650,27 @@ export function createHandlers(deps: HandlerDeps) {
       }
     },
 
-    async vault_list(_caller: Caller): Promise<Result<VaultListResponse>> {
-      try {
-        // 길이는 싣지 않는다 — 값의 크기는 에이전트가 알 필요가 없고, 무차별 대입의 범위를 좁혀 준다 (FWL-058).
-        // public 항목만 값을 함께 싣는다 (FWL-080) — 어느 카드사인지, 어느 나라 여권인지는 에이전트가
-        // 화면에서 골라야 하는 것이라, 이름만으로는 고를 수가 없다
-        const live = vault.live();
-        return {
-          ok: true,
-          keys: vault.list().map((k) => ({
-            name: k.name, type: k.type, grant: k.grant, public: k.public, label: k.label,
-            // 값이 의도적으로 나가는 유일한 지점이다. list()는 값을 모르는 채로 두고 여기서만 꺼낸다 —
-            // 규칙 3을 검토할 때 봐야 할 곳이 한 줄이어야 한다
-            ...(k.public ? { value: live.get(k.name)?.value ?? '' } : {}),
-          })),
-        };
-      } catch (e) {
-        return toFailure(e);
-      }
-    },
-
-    /** admin 전용·MCP 미노출 (8.4). 입구(http)가 admin 판정을 마친 뒤에만 부른다 */
-    async vault_unlock(caller: Caller, passphrase: string): Promise<Result<{ ttlMs: number }>> {
-      try {
-        await vault.unlock(passphrase);
-        audit.append({ evt: 'vault_unlock', sid: null, client: caller.client, traceId: null, origin: null, ok: true });
-        return { ok: true, ttlMs: vault.remainingMs() };
-      } catch {
-        audit.append({ evt: 'vault_unlock', sid: null, client: caller.client, traceId: null, origin: null, ok: false });
-        return fail('vault_locked', 'unlock failed');
-      }
+    async vault_list(caller: Caller): Promise<Result<VaultListResponse>> {
+      const vault = vaults.of(caller.client);
+      // 길이는 싣지 않는다 — 값의 크기는 에이전트가 알 필요가 없고, 무차별 대입의 범위를 좁혀 준다 (FWL-058).
+      return {
+        ok: true,
+        vaultOpen: vault !== undefined,
+        // Test Mode는 금고 키만 덮는다 — 금고가 없는 계정에는 상관없는 운영 설정이다
+        testMode: vault !== undefined && deps.testMode?.get() === true,
+        keys: (vault?.list() ?? []).map(({ name, type, grant, site }) => ({ name, type, grant, site })),
+      };
     },
 
     /**
-     * unlock 인계 (FWL-042) — admin 전용·MCP 미노출. 열려 있는 금고의 패스프레이즈와 만료 시각을 DPAPI 파일로 남겨
-     * 재시작 뒤 프로세스가 같은 만료로 이어받게 한다. 잠겨 있으면 인계할 것이 없다
+     * 이 계정의 그 사이트 저장 로그인을 지운다 (ABR-019). 관리 화면이 없으니 사이트가 로그인을 막거나 꼬였을 때
+     * 사용자가 에이전트에게 말해 여기로 지운다. 열려 있는 세션은 건드리지 않는다 — 다음 session_begin부터 듣는다
      */
-    async vault_handoff(caller: Caller): Promise<Result<{ remainingMs: number }>> {
-      const passphrase = vault.currentPassphrase();
-      const remainingMs = vault.remainingMs();
-      if (passphrase === null || remainingMs <= 0) {
-        audit.append({ evt: 'vault_handoff', sid: null, client: caller.client, traceId: null, origin: null, ok: false });
-        return fail('vault_locked', 'nothing to hand off — vault is locked');
-      }
-      if (deps.handoffFile === undefined) return fail('bad_request', 'handoff not configured');
-      writeUnlockHandoff(deps.handoffFile, { passphrase, unlockedUntil: Date.now() + remainingMs, issuedAt: Date.now() }, deps.handoffCipher);
-      audit.append({ evt: 'vault_handoff', sid: null, client: caller.client, traceId: null, origin: null, ok: true, remainingMs });
-      return { ok: true, remainingMs };
+    async stored_login_clear(caller: Caller, origin: string): Promise<Result<{ cleared: boolean }>> {
+      if (typeof origin !== 'string' || !isExactOrigin(origin)) return fail('bad_request', 'origin must be an exact http(s) origin');
+      const cleared = deps.clearStoredLogin?.(caller.client, origin) ?? false;
+      audit.append({ evt: 'stored_login_clear', sid: null, client: caller.client, traceId: null, origin, cleared });
+      return { ok: true, cleared };
     },
   };
 }

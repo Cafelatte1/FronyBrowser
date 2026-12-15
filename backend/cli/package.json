@@ -1,12 +1,12 @@
 {
-  "name": "@wallet/cli",
+  "name": "@autoro/cli",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "bin": {
-    "vault": "./dist/index.js"
+    "keypad-template": "./dist/index.js"
   },
   "dependencies": {
-    "@wallet/core": "*"
+    "@autoro/core": "*"
   }
 }

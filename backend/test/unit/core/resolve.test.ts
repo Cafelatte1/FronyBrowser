@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findKeys } from '@wallet/core';
+import { findKeys } from '@autoro/core';
 
 describe('플레이스홀더 (contract)', () => {
   it('키 이름을 뽑는다', () => {
@@ -17,15 +17,14 @@ describe('플레이스홀더 (contract)', () => {
 
 // ── resolve (FWL-005) ─────────────────────────────────────────
 
-import { KeyNotFoundError, VaultLockedError, resolve } from '@wallet/core';
-import { fakeVault } from '../../helpers/fakes.js';
+import { KeyNotFoundError, createVault, resolve } from '@autoro/core';
 
 
 describe('resolve', () => {
-  const vault = fakeVault({ entries: {
-    phone: { type: 'phone', value: '01012345678', grant: false, public: false, label: 'Mobile' },
-    name: { type: 'name', value: '홍길동', grant: false, public: false, label: 'Name' },
-  } });
+  const vault = createVault(new Map([
+    ['phone', { type: 'phone', value: '01012345678', grant: false, site: 'https://shop.com', label: '' }],
+    ['name', { type: 'name', value: '홍길동', grant: false, site: 'https://shop.com', label: '' }],
+  ]));
 
   it('플레이스홀더를 실제 값으로 치환하고 쓰인 키를 보고한다', () => {
     const r = resolve('{{vault:name}} / {{vault:phone}}', vault);
@@ -46,9 +45,5 @@ describe('resolve', () => {
       expect((e as Error).message).toBe('key_not_found');
       expect((e as KeyNotFoundError).key).toBe('nope');
     }
-  });
-
-  it('잠긴 금고는 VaultLockedError 전파', () => {
-    expect(() => resolve('{{vault:phone}}', fakeVault({ entries: {}, locked: true }))).toThrow(VaultLockedError);
   });
 });

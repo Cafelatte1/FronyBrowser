@@ -1,5 +1,5 @@
 {
-  "name": "@wallet/app",
+  "name": "@autoro/app",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -8,7 +8,7 @@
   },
   "types": "./src/index.ts",
   "dependencies": {
-    "@wallet/core": "*",
-    "patchright": "^1.62.3"
+    "@autoro/core": "*",
+    "patchright": "1.63.0"
   }
 }

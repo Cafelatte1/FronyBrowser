@@ -16,20 +16,34 @@ export type Intent =
    * 어댑터가 `value`의 문자 하나마다 `digitSelector`(`{digit}` 치환)로 버튼을 찾아 한 번씩 누른다.
    * `value`는 숫자만이며, 로그·응답 어디에도 실리지 않는다
    */
-  | { readonly kind: 'keypad'; readonly ref: Ref; readonly digitSelector: string; readonly value: string }
+  | { readonly kind: 'keypad'; readonly ref: Ref; readonly digitSelector: string; readonly value: string; readonly dry?: true }
   /**
    * 스프라이트 키패드 입력 (FWL-038). 숫자가 DOM에 없다 — 어댑터가 `keySelector` 버튼마다 `cellSelector`의
    * computed 배경 스프라이트·위치·박스를 읽어 core의 판독기로 자리→숫자를 얻은 뒤 `value`의 자릿수 순서로 버튼을 누른다.
    * 판독이 하나라도 애매하면 keypad_unresolved — 아무것도 누르지 않는다.
    * `glyphs`는 호출자가 template으로 고른 글리프 (FWL-073); 없으면 내장 템플릿이다
    */
-  | { readonly kind: 'keypad_sprite'; readonly ref: Ref; readonly keySelector: string; readonly cellSelector: string; readonly resolver: KeypadResolver; readonly glyphs?: GlyphSet; readonly value: string }
-  | { readonly kind: 'click'; readonly ref: Ref }
+  | { readonly kind: 'keypad_sprite'; readonly ref: Ref; readonly keySelector: string; readonly cellSelector: string; readonly resolver: KeypadResolver; readonly glyphs?: GlyphSet; readonly value: string; readonly dry?: true }
+  /**
+   * 셀렉터 없는 보안 키패드 입력 (ABR-032). 어댑터가 `ref`의 프레임에서 숫자 키를 스스로 찾는다 — 라벨이 숫자 하나인
+   * 버튼·링크가 0–9 하나씩이면 그것, 아니면 배경 스프라이트 셀을 내장 템플릿으로 판독한다. 둘 다 아니면 keypad_unresolved.
+   *
+   * 세 키패드 인텐트 공통 — `dry`: Test Mode다. 키패드를 끝까지 읽어 PIN의 숫자마다 누를 키가 있는지만 확인하고 아무것도 누르지 않는다
+   */
+  | { readonly kind: 'keypad_auto'; readonly ref: Ref; readonly value: string; readonly dry?: true }
+  /** `acceptDialog`: 이 클릭부터 다음 호출 전까지 뜨는 브라우저 기본 대화상자에 확인을 누른다 (ABR-036). 없으면 취소한다 */
+  | { readonly kind: 'click'; readonly ref: Ref; readonly acceptDialog?: true }
   | { readonly kind: 'select'; readonly ref: Ref; readonly option: string }
   /** 요소가 보이도록 스크롤 (FWL-061). 페이지가 아니라 그 요소를 품은 스크롤 컨테이너를 움직인다 — 모달·사이드패널 안에서도 듣는다 */
   | { readonly kind: 'scroll'; readonly ref: Ref }
   | { readonly kind: 'navigate'; readonly url: string }
   | { readonly kind: 'wait'; readonly ref: Ref; readonly timeoutMs: number };
+
+/**
+ * 페이지가 띄운 브라우저 기본 대화상자(alert·confirm·prompt) 하나와 서버가 한 답 (ABR-036).
+ * message는 사이트가 쓴 글이라 응답으로는 나가되(egress를 거친다) 감사에는 싣지 않는다
+ */
+export type DialogSeen = { readonly type: string; readonly message: string; readonly answer: 'accepted' | 'dismissed' };
 
 /** `role`은 대상 요소의 role — 감사 로그 재구성용이다. navigate처럼 요소가 없는 동작엔 없다 (FWL-030) */
 export type ActionResult = { readonly url: string; readonly role?: string };
@@ -43,14 +57,14 @@ export type TargetStatus = {
   readonly snapshotGen: number;
 };
 
-/** 세션 시작 시 확정되는 것들 — 어댑터는 이걸로 프로필을 고르고 그 origin의 로그인 세션만 주입한다. 자기 kind가 아닌 프로필은 거부한다 */
-export type OpenOptions = LaunchProfile & { readonly origin: string };
+/** 세션 시작 시 확정되는 것들 — 어댑터는 그 계정(client)의 그 origin 로그인 세션만 주입한다. 자기 kind가 아닌 프로필은 거부한다 */
+export type OpenOptions = LaunchProfile & { readonly origin: string; readonly client: string };
 
 export interface ActionTarget {
   readonly name: string;
 
   /**
-   * 세션별 격리 컨텍스트를 연다. 프로필을 못 띄우면 browser_unavailable.
+   * 세션별 격리 컨텍스트를 연다. 브라우저를 못 띄우면 browser_unavailable.
    * storedLogin: 이 origin의 저장 로그인 컨텍스트를 주입했는가 (FWL-046) — 만료됐을 수 있으니 힌트일 뿐이다
    */
   open(sessionId: SessionId, opts: OpenOptions): Promise<{ readonly storedLogin: boolean }>;
@@ -87,4 +101,10 @@ export interface ActionTarget {
   switchPage(sessionId: SessionId, index: number): Promise<void>;
 
   act(sessionId: SessionId, intent: Intent): Promise<ActionResult>;
+
+  /**
+   * 지난번 이후 페이지가 띄웠고 이미 답한 대화상자를 내주고 비운다 (ABR-036). 창은 뜨는 즉시 답해야 페이지가 멈추지 않으므로
+   * 어댑터가 먼저 답하고 여기 쌓아 둔다 — 핸들러가 응답에 실어 에이전트가 모르고 지나가는 창이 없게 한다
+   */
+  takeDialogs(sessionId: SessionId): ReadonlyArray<DialogSeen>;
 }

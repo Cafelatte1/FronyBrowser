@@ -14,8 +14,9 @@ export type AuditEvent =
   /**
    * 액션이 실패했다 (FWL-030). 세션을 나중에 재구성하려면 실패 지점도 남아야 한다.
    * 필드: kind('session_begin'|'navigate'|'click'|'fill'|'select'|'scroll'|'wait'|'page_tree'|'page_image'), ref?, code(호출자에게 돌려준 에러 코드).
-   * kind가 'session_begin'이면 profile과 reason('not_installed'|'launch_failed')이 붙는다 (FWL-063) —
+   * kind가 'session_begin'이면 reason('not_installed'|'launch_failed')이 붙는다 (FWL-063) —
    * 호출자에게는 안 나가는 분류값이고, 운영자가 무엇을 고쳐야 하는지 아는 유일한 단서다.
+   * 브라우저를 띄우기 전의 거절(session_limit·agent_session_open·lease_conflict)은 sid 없이 agent가 붙는다 (ABR-031).
    * fill 실패는 key만 남긴다 — len은 없다 (규칙 5)
    */
   | 'action_failed'
@@ -30,14 +31,25 @@ export type AuditEvent =
   | 'policy_denied' | 'grant_denied'
   | 'approval_created' | 'approval_granted' | 'approval_denied' | 'approval_expired'
   | 'scrub_hit'
-  | 'vault_unlock' | 'vault_lock' | 'vault_set' | 'vault_rm'
-  /** 다음 프로세스로 unlock을 인계했다 (FWL-042). 필드: ok, remainingMs. 패스프레이즈는 없다 */
-  | 'vault_handoff'
-  /** 관리 UI에서 Test Mode 토글을 바꿨다 (FWL-035/056). 필드: on, held. 이벤트 이름은 기록된 사실이라 옛 로그와 이어지도록 그대로 둔다 */
-  | 'dry_run_set'
+  /** 페이지가 브라우저 기본 대화상자를 띄웠고 서버가 답했다 (ABR-036). 필드: type, answer('accepted'|'dismissed'). 문구는 싣지 않는다 */
+  | 'dialog'
   /** 세션 종료 시 쿠키 재저장을 건너뜀 (FWL-025). 필드: host, reason */
   | 'storage_persist_skipped'
-  | 'auth_failed' | 'gui_login' | 'keepalive'
+  /** 에이전트가 계정·사이트의 저장 로그인을 지웠다 (ABR-019). 필드: cleared(지운 파일이 있었는가) */
+  | 'stored_login_clear'
+  /**
+   * WS 채널 (ABR-022). ws_open — 접속표가 통과해 그 연결의 브라우저가 떴다. ws_close — 연결이 끝나 브라우저를 닫았다.
+   * 필드: ms(연결 시간). ws_refused — 연결을 받지 않았다. 필드: reason(접속표 판정 'malformed'|'bad_signature'|'expired'|'reused',
+   * 메모리 'no_room', 계정의 동시 연결 상한 'account_cap'(ABR-037), 기동 실패 'not_installed'|'launch_failed'). 접속표가 통과하기 전에는 client가 null이다
+   */
+  | 'ws_open' | 'ws_close' | 'ws_refused'
+  /**
+   * 운영자 금고 (ABR-024). client는 금고 계정이다. vault_unlock — 필드: ok, source('cli'|'handoff'), keys(연 키 수).
+   * vault_set — 필드: keys(키 이름들), ok. vault_rm — 필드: keys, ok. vault_grant — 필드: key, grant, ok.
+   * vault_handoff — 인계 파일을 남겼다. vault_reset — 금고 파일을 지웠다. 필드: existed. vault_test_mode — 금고 화면이
+   * Test Mode를 바꿨다 (FWL-035/056). 필드: on, held. 값·암호문구는 싣지 않는다 (규칙 5)
+   */
+  | 'vault_unlock' | 'vault_set' | 'vault_rm' | 'vault_grant' | 'vault_handoff' | 'vault_reset' | 'vault_test_mode'
   /**
    * 프로세스가 떴다 (FWL-065). 필드: pid.
    * 이 줄 위쪽에 session_end 없이 끝난 세션은 버려진 게 아니라 재시작에 죽은 것이다 — 그 구분이

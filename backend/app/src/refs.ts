@@ -6,8 +6,8 @@
  * 결제 페이지에서 엉뚱한 버튼을 누른다.
  */
 
-import type { Ref } from '@wallet/core';
-import { formatRef, parseRef } from '@wallet/core';
+import type { Ref } from '@autoro/core';
+import { formatRef, parseRef } from '@autoro/core';
 
 export type Disposable = { dispose(): Promise<void> };
 

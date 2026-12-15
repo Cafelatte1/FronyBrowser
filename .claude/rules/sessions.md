@@ -1,0 +1,26 @@
+---
+paths:
+  - "backend/app/src/context.ts"
+  - "backend/app/src/target.ts"
+  - "backend/core/src/session.ts"
+  - "backend/core/src/settings.ts"
+  - "backend/api/src/handlers/**"
+  - "backend/api/src/main.ts"
+  - "backend/api/src/ws-channel.ts"
+  - "backend/test/unit/app/own-browser.test.ts"
+  - "backend/test/unit/core/session.test.ts"
+  - "backend/test/integration/browser-pool.test.ts"
+---
+# Sessions and the browser
+- Session ids are server-issued (`s_<32 hex>`) — a caller-chosen one could be guessed and hijacked (rule 8)
+- An account reaches only its own sessions, stored logins and vault values — every customer's agents share this one server (rule 15, ABR-019)
+- Never attach to a browser this process did not launch, or launch on an existing profile — it is signed in to everything its user uses; `own-browser.test.ts` fails on any attach API (rule 14)
+- Every session is headful Google Chrome, maximized, with Korean locale and Seoul time from the process environment, never CDP emulation; only the test suite launches bundled Chromium headless (ABR-013)
+- Any `AUTORO_` variable the launcher does not use, and the three server secrets, are stripped from the environment before Chrome starts (ABR-024)
+- `session_begin` refuses with retriable `session_limit` under 1.5 GB of available memory, and there is no session count (ABR-019)
+- A session is one origin with an exclusive lease inside its account; the same agent takes its own lease over, another agent gets `lease_conflict` (FWL-017, FWL-036, ABR-019)
+- An agent names itself on `session_begin` and holds one session; a begin on another origin while one is open is refused with `agent_session_open`, never closed for it — it may be mid-payment (ABR-014)
+- `open_url` stays on the session's registrable domain, any subdomain (an IP literal exactly); redirects the page makes are never restricted, and a session never re-binds (FWL-069)
+- The current page follows new tabs; `page_switch` is the only way back, and there is no tab-close tool (FWL-043)
+- Native dialogs are answered at once, Cancel by default, and reported under `dialogs`; `acceptDialog: true` answers OK until the agent's next call (ABR-036)
+- The server writes `server_start` to the audit log on every start, so the sessions it was killed under can be read against it (FWL-065)

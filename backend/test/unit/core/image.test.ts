@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { PNG } from 'pngjs';
-import { fitPng } from '@wallet/core';
+import { fitPng } from '@autoro/core';
 
 /** 왼쪽 절반은 자홍(마스크 색), 오른쪽 절반은 흰색인 그림 */
 function twoTone(width: number, height: number): Uint8Array {

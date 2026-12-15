@@ -1,0 +1,25 @@
+@echo off
+rem FronyBrowser launcher template. Copy to C:\Users\<account>\autoro-browser-server.cmd (outside the repo),
+rem fill the three secrets, then register it with scripts\register-task.ps1.
+rem Env vars live here only - never in the repo. Every name is read in backend\api\src\main.ts.
+cd /d C:\Users\<account>\projects\autoro-browser
+rem The gateway's AB_SECRET_KEY, same value. The gateway forwards nothing to this server without it.
+set AB_SECRET_KEY=<generated here, piped to the gateway's Vercel env without printing>
+rem Any random string; never typed again. Changing it makes every stored login unreadable, so each site logs in once more.
+set AUTORO_STATE_KEY=<random string>
+rem Same value as FronyShopping's AUTORO_GRANT_KEY. Without it every .pay.pin fill fails with grant_invalid.
+set AUTORO_GRANT_KEY=<generated here, piped to FronyShopping's Vercel env without printing>
+rem The one account whose vault opens here (ABR-024): the operator company's id, which the gateway sends as X-Customer-Id.
+rem Leave it out to keep the vault off.
+set AUTORO_VAULT_ACCOUNT=<account UUID>
+set AUTORO_PORT=9440
+rem The WS channel for apps (ABR-022): this machine's tailnet IP from `tailscale ip -4`. Leave it out to keep the channel off.
+set AUTORO_WS_HOST=<tailnet IP>
+set AUTORO_WS_PORT=9441
+rem The same channel through the tunnel, for cloud apps (ABR-037), and the accounts held to a number of concurrent WS
+rem connections: <account UUID>=<n>, comma-separated. Leave either out to go without it.
+set AUTORO_WS_PUBLIC_URL=wss://<tunnel host>/ws
+set AUTORO_WS_CAPS=<account UUID>=2
+set AUTORO_DATA_DIR=C:\Users\<account>\AppData\Local\Frony\AutoroBrowser
+if not exist "%AUTORO_DATA_DIR%\logs" mkdir "%AUTORO_DATA_DIR%\logs"
+node --import tsx backend\api\src\main.ts >> "%AUTORO_DATA_DIR%\logs\server.log" 2>&1

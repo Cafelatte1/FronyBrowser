@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { SpriteCell } from '@wallet/core';
-import { KeypadUnresolvedError, SPRITE_KEYPAD_GLYPHS, buildGlyphSet, parseGlyphSet, readGlyphTemplate, resolveKeypadSprite } from '@wallet/core';
+import type { SpriteCell } from '@autoro/core';
+import { KeypadUnresolvedError, SPRITE_KEYPAD_GLYPHS, buildGlyphSet, parseGlyphSet, readGlyphTemplate, resolveKeypadSprite } from '@autoro/core';
 
 const fixture = (name: string) => readFileSync(resolve(__dirname, '../../fixtures', name));
 const SPRITE_1 = fixture('sprite-keypad-1.png');
@@ -13,7 +13,7 @@ const SPRITE_2 = fixture('sprite-keypad-2.png');
 const GRID: SpriteCell[] = Array.from({ length: 10 }, (_, i) => ({ x: (i % 4) * 25, y: Math.floor(i / 4) * 26, w: 25, h: 26 }));
 const ORDER = '8035742619';
 
-const dir = mkdtempSync(join(tmpdir(), 'wallet-keypad-template-'));
+const dir = mkdtempSync(join(tmpdir(), 'autoro-keypad-template-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('keypad template', () => {

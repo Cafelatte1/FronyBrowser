@@ -1,48 +1,32 @@
 /**
- * 테스트 공용 가짜들. 브라우저·DPAPI·네트워크 없이 handlers/egress/http 계층을 돌린다.
+ * 테스트 공용 가짜들. 브라우저·암호·네트워크 없이 handlers/egress/http 계층을 돌린다.
  *
  * 값을 흘리는 경로가 없는지 검증하는 테스트가 대부분이라, 가짜도 실제 계약(Vault·ActionTarget)을
  * 그대로 구현한다 — 인터페이스가 바뀌면 여기서 먼저 컴파일이 깨져야 한다.
  */
 
 import { createHmac } from 'node:crypto';
-import type { ActionTarget, Cipher, ErrorCode, Intent, PayGrantPayload, SafeSnapshot, Vault, VaultEntry } from '@wallet/core';
-import { VaultLockedError } from '@wallet/core';
-import { TargetError } from '@wallet/app';
+import type { ActionTarget, Cipher, DialogSeen, ErrorCode, Intent, PayGrantPayload, SafeSnapshot, VaultEntry, VaultStore } from '@autoro/core';
+import { createVaultStore } from '@autoro/core';
+import { TargetError } from '@autoro/app';
 
-/** entropy(패스프레이즈 해시)를 헤더로 박아 불일치 시 실패하는 가짜 cipher — 실DPAPI 없이 패스프레이즈 검사를 흉내낸다 */
+/** 키 앞 8바이트를 헤더로 박아 불일치 시 실패하는 가짜 cipher — 실제 암호 없이 키 검사를 흉내낸다 */
 export const fakeCipher: Cipher = {
-  protect: (plain, entropy) => Buffer.concat([entropy.subarray(0, 8), plain]),
-  unprotect: (blob, entropy) => {
-    if (!blob.subarray(0, 8).equals(entropy.subarray(0, 8))) throw new Error('bad entropy');
+  protect: (plain, key) => Buffer.concat([key.subarray(0, 8), plain]),
+  unprotect: (blob, key) => {
+    if (!blob.subarray(0, 8).equals(key.subarray(0, 8))) throw new Error('bad key');
     return blob.subarray(8);
   },
 };
 
-export type FakeVaultOptions = {
-  readonly entries?: Record<string, VaultEntry>;
-  readonly locked?: boolean;
-  /** unlock 상태에서 currentPassphrase()가 돌려줄 값. 기본 null (storageState 주입 없음) */
-  readonly passphrase?: string | null;
-};
-
-export function fakeVault(opts: FakeVaultOptions = {}): Vault {
-  const entries = opts.entries ?? {};
-  const locked = opts.locked ?? false;
-  return {
-    locked,
-    unlock: async () => {},
-    lock: () => {},
-    list: () => Object.entries(entries).map(([name, e]) => ({ name, type: e.type, len: e.value.length, grant: e.grant, public: e.public, label: e.label })),
-    applyWrite: () => {},
-    get: (key) => {
-      if (locked) throw new VaultLockedError();
-      return entries[key];
-    },
-    live: () => new Map(Object.entries(entries)),
-    currentPassphrase: () => (locked ? null : (opts.passphrase ?? null)),
-    remainingMs: () => (locked ? 0 : 60_000),
-  };
+/**
+ * 계정별 금고 (ABR-019) — client의 금고에 entries를 넣는다. entries가 없으면 어느 계정의 금고도 열려 있지 않다.
+ * site를 빼면 https://shop.com의 값이다 (ABR-020) — 테스트 세션 대부분이 그 사이트에서 열린다
+ */
+export function fakeVaults(entries?: Record<string, Omit<VaultEntry, 'site' | 'label'> & { site?: string | null }>, client = 'frony'): VaultStore {
+  const store = createVaultStore();
+  if (entries) store.put(client, new Map(Object.entries(entries).map(([k, e]) => [k, { site: 'https://shop.com', label: '', ...e }])));
+  return store;
 }
 
 export type FakeTargetOptions = {
@@ -58,6 +42,8 @@ export type FakeTargetOptions = {
   readonly storedLogin?: boolean;
   /** open()이 던질 예외. 세션 누수·에러 매핑 검증용 */
   readonly openError?: unknown;
+  /** 페이지가 띄웠고 서버가 이미 답한 대화상자 (ABR-036). takeDialogs()가 한 번 내주고 비운다 */
+  readonly dialogs?: ReadonlyArray<DialogSeen>;
 };
 
 export type FakeTarget = {
@@ -87,6 +73,7 @@ export function fakeTarget(opts: FakeTargetOptions = {}): FakeTarget {
   const closed: string[] = [];
   const closeCalls: FakeTarget['closeCalls'] = [];
   const intents: Intent[] = [];
+  const dialogs: DialogSeen[] = [...(opts.dialogs ?? [])];
   let nextFailure: ErrorCode | null = null;
   function takeFailure(): void {
     if (nextFailure === null) return;
@@ -128,6 +115,7 @@ export function fakeTarget(opts: FakeTargetOptions = {}): FakeTarget {
       // navigate엔 요소가 없다 — 나머지는 지목한 요소의 role을 돌려준다
       return intent.kind === 'navigate' ? { url } : { url, role: 'button' };
     },
+    takeDialogs: () => dialogs.splice(0),
   };
   return {
     target,
@@ -143,8 +131,8 @@ export function fakeTarget(opts: FakeTargetOptions = {}): FakeTarget {
   };
 }
 
-// ── pay grant 서명 — 테스트 전용. 실제 발급자는 FronyShopping의 `begin_checkout`이다.
-// wallet은 검증만 하므로 프로덕션 core에는 서명 코드를 두지 않는다 (계약: docs/pay-grant.md).
+// ── pay grant 서명 — 테스트 전용. 실제 발급자는 구매를 승인한 쇼핑 서비스다.
+// FronyBrowser는 검증만 하므로 프로덕션 core에는 서명 코드를 두지 않는다 (계약: docs/pay-grant.md).
 
 export function signPayGrant(payload: PayGrantPayload, key: string): string {
   const payloadSeg = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');

@@ -1,88 +1,56 @@
 <#
 .SYNOPSIS
-  Deploy a release tag to the GPU home server, or just restart the server.
+  Deploy a release tag to the home server, or just restart the server.
 
 .DESCRIPTION
-  Runs ON the server, from its checkout. Stops the "FronyBrowser Server" scheduled
-  task, optionally checks out -Tag and runs npm ci + playwright install + build,
-  then starts the task again and prints its status.
+  Runs ON the server, from its checkout. Stops the "AutoroBrowser Server" scheduled task and the processes it
+  started, optionally checks out -Tag and runs npm ci, then starts the task again and waits for /health.
 
-  ★ 이 태스크는 SYSTEM이 아니라 서비스 계정으로 등록돼야 한다 — DPAPI가 계정
-    종속이라 값을 등록한 계정과 서버 실행 계정이 다르면 복호화가 조용히 실패한다.
+  Open sessions die with the restart: agents get session_not_found and begin again, and apps on the WS channel are
+  disconnected. Stored logins are on disk and survive. An open vault is handed to the new process through a
+  short-lived file; a server that dies any other way comes back with the vault locked.
 
 .EXAMPLE
-  powershell -NoProfile -File scripts\deploy.ps1 -Tag v0.1.0   # release: checkout + build + restart
+  powershell -NoProfile -File scripts\deploy.ps1 -Tag v0.4.0   # release: checkout + npm ci + restart
   powershell -NoProfile -File scripts\deploy.ps1               # restart only
 
   From a dev PC over Tailscale:
-  ssh <server> "powershell -NoProfile -File <checkout>\scripts\deploy.ps1 -Tag v0.1.0"
+  ssh <server> "powershell -NoProfile -File C:\Users\<account>\projects\autoro-browser\scripts\deploy.ps1 -Tag v0.4.0"
 #>
 param(
     [string]$Tag,
-    [string]$TaskName = "FronyBrowser Server"
+    [string]$TaskName = "AutoroBrowser Server",
+    [int]$Port = 9440
 )
 $ErrorActionPreference = "Continue"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
-# 0. unlock handoff (FWL-042) — ask the running server to leave a short-lived DPAPI file so the new
-#    process resumes the vault unlock with the same deadline.
-#
-#    /vault/handoff answers 403 for two unrelated things: "your key is not allowed" and "the vault is
-#    already locked, there is nothing to hand off". The old message folded both into "skipped", and on
-#    2026-09-16 that cost real time: Windows updates had rebooted the machine and left the vault locked,
-#    the deploy printed a 403, and it was read as an auth problem and chased as one. So ask /health
-#    first — no auth, and it reports vaultLocked outright — and say plainly which of the two happened.
-#
-#    Both accepted credentials are tried because which env var holds which is genuinely not visible
-#    from here: on this server FRONY_KEY is the value the service itself runs under, so it passes
-#    handoff while every other /vault route refuses it as "admin only". Looping costs six lines and
-#    removes that guessing game.
-$walletServer = if ($env:WALLET_SERVER) { $env:WALLET_SERVER } else { "http://$(tailscale ip -4 2>$null | Select-Object -First 1):9420" }
-
-$vaultOpen = $null
-try { $vaultOpen = -not (Invoke-RestMethod -Uri "$walletServer/health" -TimeoutSec 10).vaultLocked } catch { }
-
-if ($vaultOpen -eq $null) {
-    # /health did not answer, so the server is not up — there is nothing running to hand anything over.
-    # Saying "key refused" here would send the next reader hunting an auth problem that does not exist.
-    "unlock handoff: not needed - no server answering at $walletServer, run 'vault unlock' after restart"
-} elseif ($vaultOpen -eq $false) {
-    "unlock handoff: not needed - the vault is already locked, run 'vault unlock' after restart"
-} else {
-    $keys = @()
-    if ($env:FRONY_KEY)         { $keys += [pscustomobject]@{ name = "FRONY_KEY";         value = $env:FRONY_KEY } }
-    if ($env:FRONY_SERVICE_KEY) { $keys += [pscustomobject]@{ name = "FRONY_SERVICE_KEY"; value = $env:FRONY_SERVICE_KEY } }
-
-    $handed = $false
-    foreach ($k in $keys) {
-        try {
-            $r = Invoke-RestMethod -Method Post -Uri "$walletServer/vault/handoff" -Headers @{ authorization = "Bearer $($k.value)" } -TimeoutSec 10
-            "unlock handoff: ok via $($k.name) ($([math]::Round($r.remainingMs / 60000)) min left)"
-            $handed = $true
-            break
-        } catch {
-            $status = try { [int]$_.Exception.Response.StatusCode } catch { 0 }
-            "unlock handoff: $($k.name) refused$(if ($status) { " ($status)" } else { " ($($_.Exception.Message))" })"
-        }
-    }
-    if (-not $handed) {
-        # Loud on purpose. The deploy still succeeds, but the vault comes back locked and every fill
-        # fails with vault_locked until someone types the master password.
-        "unlock handoff: ** FAILED ** - $(if ($keys.Count) { "no key was accepted" } else { "FRONY_KEY and FRONY_SERVICE_KEY are both unset" }); the vault will be LOCKED after restart, run 'vault unlock'"
-    }
+# 0. vault handoff (ABR-024) - a server with its vault open leaves an encrypted file that the next process reads and
+#    deletes at start, so the vault stays open across the restart. 409 is a locked vault, 404 a server without one.
+try {
+    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/vault/handoff" -TimeoutSec 10 | Out-Null
+    "vault handoff: ok"
+} catch {
+    $status = $_.Exception.Response.StatusCode.value__
+    if ($status -eq 409) { "vault handoff: not needed - the vault is locked" }
+    elseif ($status -eq 404) { "vault handoff: not needed - the vault is off on this server" }
+    else { "vault handoff: none ($(if ($status) { $status } else { 'no server answering' })) - the vault will be locked" }
 }
 
-# 1. stop — wait for the task to end, then kill any node process serving the api
+# 1. stop — the task, then any server process it left, then any Chrome a killed server left behind.
+#    Only browsers launched by an automation driver carry --remote-debugging-pipe, so a person's Chrome is never touched.
 schtasks /End /TN $TaskName 2>$null | Out-Null
-$procs = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*backend*api*src*main.ts*" -and $_.CommandLine -like "*$((Get-Location).Path)*" } }
-for ($i = 0; $i -lt 20 -and (& $procs); $i++) { Start-Sleep 1 }
-& $procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+$server = { Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like "*backend*api*src*main.ts*" } }
+for ($i = 0; $i -lt 20 -and (& $server); $i++) { Start-Sleep 1 }
+& $server | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like "*--remote-debugging-pipe*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep 1
 
-# 2. checkout + install + build (release only)
+# 2. checkout + install (release only)
 $failed = $false
 if ($Tag) {
-    git fetch --tags --quiet
+    git fetch --tags --force --quiet
     git checkout --quiet $Tag
     if ($LASTEXITCODE -ne 0) {
         "checkout $Tag failed - restarting what is checked out"
@@ -90,20 +58,20 @@ if ($Tag) {
     } else {
         npm ci --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { "npm ci failed (exit $LASTEXITCODE)"; $failed = $true }
-        if (-not $failed) {
-            npx patchright install chromium
-            if ($LASTEXITCODE -ne 0) { "playwright install failed (exit $LASTEXITCODE)"; $failed = $true }
-        }
-        if (-not $failed) {
-            npm run build
-            if ($LASTEXITCODE -ne 0) { "build failed (exit $LASTEXITCODE)"; $failed = $true }
-        }
     }
 }
 "at: $(git describe --tags)"
 
 # 3. start — always, so a failed step never leaves the server down
 schtasks /Run /TN $TaskName | Out-Null
-Start-Sleep 6
-schtasks /Query /TN $TaskName /FO LIST | Select-String "Status"
+$health = $null
+for ($i = 0; $i -lt 30 -and -not $health; $i++) {
+    Start-Sleep 1
+    try { $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2 } catch { }
+}
+if ($health) { "health: ok, version $($health.version)" } else { "health: no answer on port $Port - read the server log"; $failed = $true }
+try {
+    $vault = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/vault/status" -TimeoutSec 5
+    "vault: $(if ($vault.open) { "open, $($vault.keys.Count) keys" } else { "locked - unlock it on the vault page (/vault on the WS port)" })"
+} catch { }
 if ($failed) { exit 1 }

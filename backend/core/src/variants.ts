@@ -6,7 +6,8 @@
  * `variants.test.ts`가 이 모듈의 명세다.
  */
 
-export type ValueType = 'card' | 'phone' | 'rrn' | 'email' | 'name' | 'address' | 'text';
+export const VALUE_TYPES = ['card', 'phone', 'rrn', 'email', 'name', 'address', 'text'] as const;
+export type ValueType = (typeof VALUE_TYPES)[number];
 
 /**
  * 4바이트(UTF-8) 미만 변형은 버린다 — 짧은 ASCII 조각은 오탐이 너무 많다.

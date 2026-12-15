@@ -3,29 +3,30 @@
  * fill 경로의 정책·금고·감사·응답 규칙(값 미반환)을 검증한다.
  */
 
-import type { Ref, SessionId } from '@wallet/core';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { GlyphSet, TestMode } from '@wallet/core';
-import { SPRITE_KEYPAD_GLYPHS, VaultLockedError, createMemoryAudit, createMemoryOriginProfiles, createMemoryTestMode, createSessionStore, createVault, writeVaultFile } from '@wallet/core';
+import type { Ref, SessionId } from '@autoro/core';
+import type { GlyphSet, TestMode } from '@autoro/core';
+import { SPRITE_KEYPAD_GLYPHS, createMemoryAudit, createMemoryTestMode, createSessionStore } from '@autoro/core';
 import { describe, expect, it } from 'vitest';
-import { TargetError } from '@wallet/app';
-import { createHandlers, egressContext, scrub } from '@wallet/api';
-import { fakeCipher, fakeTarget, fakeVault } from '../../helpers/fakes.js';
+import { TargetError } from '@autoro/app';
+import { createHandlers } from '@autoro/api';
+import { fakeTarget, fakeVaults } from '../../helpers/fakes.js';
 import { freshGrant } from '../../helpers/fakes.js';
 import type { FakeTargetOptions } from '../../helpers/fakes.js';
 
 const GRANT_KEY = 'test-grant-key';
 
 const ENTRIES = {
-  'profile.personal.phone': { type: 'phone', value: '01012345678', grant: false, public: false, label: 'Mobile' },
-  'card.personal.number': { type: 'card', value: '1234567812345678', grant: false, public: false, label: 'Card number' },
-  'shop.payment.pinnumber': { type: 'text', value: '1234', grant: true, public: false, label: 'Payment PIN' },
-  'shop.keypad.pin': { type: 'text', value: '739105', grant: false, public: false, label: 'Pin' },
-  'shop.keypad.broken': { type: 'text', value: 'ab-cd', grant: false, public: false, label: 'Broken' },
-  'shop.keypad.grantpin': { type: 'text', value: '5678', grant: true, public: false, label: 'Grantpin' },
-  'shop.keypad.sprite': { type: 'text', value: '4951', grant: false, public: false, label: 'Sprite' },
+  'profile.personal.phone': { type: 'phone', value: '01012345678', grant: false },
+  'card.personal.number': { type: 'card', value: '1234567812345678', grant: false, site: null },
+  'shop.login.password': { type: 'text', value: 'shop-pw!', grant: false },
+  'shop.payment.pinnumber': { type: 'text', value: '1234', grant: true },
+  'shop.keypad.pin': { type: 'text', value: '739105', grant: false },
+  'shop.keypad.broken': { type: 'text', value: 'ab-cd', grant: false },
+  'shop.keypad.grantpin': { type: 'text', value: '5678', grant: true },
+  'shop.keypad.sprite': { type: 'text', value: '4951', grant: false },
+  'other.login.password': { type: 'text', value: 'other-pw!', grant: false, site: 'https://other.com' },
+  'google.login.password': { type: 'text', value: 'google-pw!', grant: false, site: 'https://accounts.google.com' },
+  'passport.personal.number': { type: 'text', value: 'M12345678', grant: false, site: null },
 } as const;
 
 const KEYPAD = { digitSelector: "img.kpd[aria-label='{digit}']" };
@@ -35,22 +36,23 @@ function setup(over: FakeTargetOptions = {}, now?: () => number, testMode?: Test
   const state = fakeTarget({ url: 'https://shop.com/checkout', ...over });
   const audit = createMemoryAudit();
   const handlers = createHandlers({
-    vault: fakeVault({ entries: { ...ENTRIES } }),
-    sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2, ...(now ? { now } : {}) }),
+    vaults: fakeVaults({ ...ENTRIES }),
+    sessions: createSessionStore({ ttlMs: 60_000, ...(now ? { now } : {}) }),
     targets: new Map([['browser', state.target]]),
     audit,
     grantKey: GRANT_KEY,
-    ...(testMode ? { testMode } : {}),
+    ...(testMode !== undefined ? { testMode } : {}),
     ...(keypadTemplates ? { keypadTemplates } : {}),
   });
   return { handlers, audit, state };
 }
 
 const caller = { client: 'frony' };
+const AGENT = 'groceries';
 const ref = '1:e1' as Ref;
 
 async function begin(handlers: ReturnType<typeof createHandlers>, origin = 'https://shop.com') {
-  const r = await handlers.session_begin(caller, { origin });
+  const r = await handlers.session_begin(caller, { agent: AGENT, origin });
   if (!r.ok) throw new Error('begin failed');
   return r.sessionId;
 }
@@ -86,6 +88,90 @@ describe('fill', () => {
     expect(audit.records.some((x) => x.evt === 'policy_denied' && x.rule === 'vault_missing')).toBe(true);
   });
 
+  it('다른 사이트의 키는 origin_not_permitted + policy_denied(site_mismatch) — 아무것도 입력하지 않는다 (ABR-020)', async () => {
+    const { handlers, audit, state } = setup();
+    const sid = await begin(handlers);
+    const r = await handlers.fill(caller, sid, ref, '{{vault:other.login.password}}');
+    if (r.ok) throw new Error('should fail');
+    expect(r.error.code).toBe('origin_not_permitted');
+    expect(state.filled).toHaveLength(0);
+    expect(audit.records.find((x) => x.evt === 'policy_denied')).toMatchObject({ rule: 'site_mismatch', key: 'other.login.password' });
+    expect(JSON.stringify(audit.records)).not.toContain('other-pw!');
+  });
+
+  it('세션이 다른 사이트여도 값이 들어갈 프레임이 키의 사이트면 넣는다 — 쇼핑몰 세션의 Google 로그인 화면 (ABR-020)', async () => {
+    const { handlers, state } = setup({ url: 'https://accounts.google.com/signin', frameOrigin: 'https://accounts.google.com' });
+    const sid = await begin(handlers);
+    expect(await handlers.fill(caller, sid, ref, '{{vault:google.login.password}}')).toEqual({ ok: true, filledFrom: 'google.login.password', len: 10 });
+    expect(state.filled[0]?.value).toBe('google-pw!');
+    // 프레임 origin을 읽을 수 없는 프레임('null')에는 넣지 않는다
+    const opaque = setup({ frameOrigin: 'null' });
+    const sid2 = await begin(opaque.handlers);
+    const r = await opaque.handlers.fill(caller, sid2, ref, '{{vault:google.login.password}}');
+    expect(r.ok ? 'filled' : r.error.code).toBe('origin_not_permitted');
+    expect(opaque.state.filled).toHaveLength(0);
+  });
+
+  it('사이트가 없는 키는 어느 사이트에서나 넣는다 — Personal·Card·Passport (ABR-028)', async () => {
+    const { handlers, state } = setup({ url: 'https://air.example/booking', frameOrigin: 'https://pg.example' });
+    const sid = await begin(handlers, 'https://air.example');
+    expect(await handlers.fill(caller, sid, ref, '{{vault:passport.personal.number}}')).toEqual({ ok: true, filledFrom: 'passport.personal.number', len: 9 });
+    expect(state.filled[0]?.value).toBe('M12345678');
+    const sited = await handlers.fill(caller, sid, ref, '{{vault:other.login.password}}');
+    expect(sited.ok ? 'filled' : sited.error.code).toBe('origin_not_permitted');
+  });
+
+  it('키의 사이트는 등록 가능 도메인으로 본다 — 서브도메인 세션에도, 다른 도메인 PG 프레임에도 들어간다 (ABR-020)', async () => {
+    const { handlers, state } = setup({ url: 'https://login.shop.com/', frameOrigin: 'https://pay.pg.com' });
+    const sid = await begin(handlers, 'https://login.shop.com');
+    const r = await handlers.fill(caller, sid, ref, '{{vault:shop.payment.pinnumber}}', freshGrant(GRANT_KEY, { session_id: String(sid) }));
+    expect(r).toEqual({ ok: true, filledFrom: 'shop.payment.pinnumber', len: 4 });
+    expect(state.filled[0]?.value).toBe('1234');
+  });
+
+  describe('사이트가 있는 키는 값이 들어갈 프레임의 사이트로 판단한다 — 세션의 사이트가 아니다 (ABR-045)', () => {
+    const LOGIN = '{{vault:shop.login.password}}';
+
+    it('다른 도메인 프레임에는 로그인 키를 넣지 않는다 — 세션이 그 사이트여도', async () => {
+      const { handlers, audit, state } = setup({ frameOrigin: 'https://evil.example' });
+      const sid = await begin(handlers);
+      const r = await handlers.fill(caller, sid, ref, LOGIN);
+      expect(r.ok ? 'filled' : r.error.code).toBe('origin_not_permitted');
+      expect(state.filled).toHaveLength(0);
+      expect(audit.records.find((x) => x.evt === 'policy_denied')).toMatchObject({ rule: 'site_mismatch', key: 'shop.login.password', origin: 'https://evil.example' });
+      expect(JSON.stringify(audit.records)).not.toContain('shop-pw!');
+    });
+
+    it('페이지가 다른 도메인으로 넘어간 뒤에는 로그인 키를 넣지 않는다 — 세션 origin은 그대로라도', async () => {
+      const { handlers, state } = setup({ url: 'https://evil.example/login' });
+      const sid = await begin(handlers);
+      const r = await handlers.fill(caller, sid, ref, LOGIN);
+      expect(r.ok ? 'filled' : r.error.code).toBe('origin_not_permitted');
+      expect(state.filled).toHaveLength(0);
+    });
+
+    it('자기 사이트의 프레임에는 로그인 키를 넣는다 — 서브도메인도', async () => {
+      const { handlers, state } = setup({ frameOrigin: 'https://login.shop.com' });
+      const sid = await begin(handlers);
+      expect(await handlers.fill(caller, sid, ref, LOGIN)).toEqual({ ok: true, filledFrom: 'shop.login.password', len: 8 });
+      expect(state.filled[0]?.value).toBe('shop-pw!');
+    });
+
+    it('grant 키는 세션이 그 사이트면 다른 도메인 결제 프레임에도 넣는다 — 세션도 프레임도 다른 사이트면 넣지 않는다', async () => {
+      const { handlers, state } = setup({ frameOrigin: 'https://pay.pg.com' });
+      const sid = await begin(handlers);
+      const r = await handlers.fill(caller, sid, ref, '{{vault:shop.payment.pinnumber}}', freshGrant(GRANT_KEY, { session_id: String(sid) }));
+      expect(r).toEqual({ ok: true, filledFrom: 'shop.payment.pinnumber', len: 4 });
+      expect(state.filled[0]?.value).toBe('1234');
+
+      const away = setup({ url: 'https://air.example/booking', frameOrigin: 'https://pay.pg.com' });
+      const sid2 = await begin(away.handlers, 'https://air.example');
+      const r2 = await away.handlers.fill(caller, sid2, ref, '{{vault:shop.payment.pinnumber}}', freshGrant(GRANT_KEY, { session_id: String(sid2) }));
+      expect(r2.ok ? 'filled' : r2.error.code).toBe('origin_not_permitted');
+      expect(away.state.filled).toHaveLength(0);
+    });
+  });
+
   it('플레이스홀더 없는 평문은 그대로 입력된다', async () => {
     const { handlers, state } = setup();
     const sid = await begin(handlers);
@@ -108,7 +194,7 @@ describe('fill + pay grant (FWL-022, 규칙 13)', () => {
     expect(audit.records.some((x) => x.evt === 'grant_denied' && x.reason === 'missing')).toBe(true);
   });
 
-  it('유효한 grant면 채우고, 감사에 grant:true가 남는다 (토큰 자체는 안 남는다)', async () => {
+  it('유효한 grant면 채우고, 감사에 grant:true와 grant의 거래가 남는다 (토큰 자체는 안 남는다)', async () => {
     const { handlers, audit, state } = setup();
     const sid = await begin(handlers);
     const token = freshGrant(GRANT_KEY, { session_id: String(sid) });
@@ -116,7 +202,7 @@ describe('fill + pay grant (FWL-022, 규칙 13)', () => {
     expect(r).toEqual({ ok: true, filledFrom: 'shop.payment.pinnumber', len: 4 });
     expect(state.filled[0]?.value).toBe('1234');
     const fillLog = audit.records.find((x) => x.evt === 'fill');
-    expect(fillLog).toMatchObject({ key: 'shop.payment.pinnumber', grant: true });
+    expect(fillLog).toMatchObject({ key: 'shop.payment.pinnumber', grant: true, txn: 'txn-1' });
     expect(JSON.stringify(audit.records)).not.toContain(token);
   });
 
@@ -234,6 +320,18 @@ describe('fill — 보안 키패드 (FWL-033)', () => {
     expect('glyphs' in (plain.state.intents[0] as object)).toBe(false);
   });
 
+  it('keypad: true는 keypad_auto 인텐트로 간다 — 셀렉터 없이 서버가 찾고, 감사에는 resolver: auto (ABR-032)', async () => {
+    const { handlers, audit, state } = setup();
+    const sid = await begin(handlers);
+    const r = await handlers.fill(caller, sid, ref, '{{vault:shop.keypad.pin}}', undefined, true);
+    expect(r).toEqual({ ok: true, filledFrom: 'shop.keypad.pin', len: 6 });
+    expect(state.intents.at(-1)).toEqual({ kind: 'keypad_auto', ref, value: '739105' });
+    expect(audit.records.find((x) => x.evt === 'fill')).toMatchObject({ key: 'shop.keypad.pin', mode: 'keypad', resolver: 'auto', len: 6 });
+    const bad = await handlers.fill(caller, sid, ref, '{{vault:shop.keypad.broken}}', undefined, true);
+    if (bad.ok) throw new Error('should fail');
+    expect(bad.error.code).toBe('bad_request');
+  });
+
   it('스프라이트 키패드 키는 keypad_sprite 인텐트로 간다 — 감사에 resolver, 값은 없다 (FWL-038)', async () => {
     const { handlers, audit, state } = setup();
     const sid = await begin(handlers);
@@ -281,50 +379,16 @@ describe('fill — 보안 키패드 (FWL-033)', () => {
   });
 });
 
-describe('vault_handoff (FWL-042)', () => {
-  it('잠겨 있으면 vault_locked, 열려 있으면 인계 파일에 패스프레이즈·만료가 담기고 감사에는 없다', async () => {
-    const { mkdtempSync, rmSync } = await import('node:fs');
-    const { tmpdir } = await import('node:os');
-    const { join } = await import('node:path');
-    const { consumeUnlockHandoff } = await import('@wallet/core');
-    const { fakeCipher } = await import('../../helpers/fakes.js');
-    const dir = mkdtempSync(join(tmpdir(), 'wallet-handoff-h-'));
-    const handoffFile = join(dir, 'unlock-handoff.dpapi');
-    try {
-      const mk = (vaultOpts: { locked?: boolean; passphrase?: string }) => {
-        const audit = createMemoryAudit();
-        const handlers = createHandlers({ vault: fakeVault(vaultOpts), sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }), targets: new Map([['browser', fakeTarget().target]]), audit, handoffFile, handoffCipher: fakeCipher });
-        return { handlers, audit };
-      };
-      const locked = mk({ locked: true });
-      const r0 = await locked.handlers.vault_handoff(caller);
-      if (r0.ok) throw new Error('should fail');
-      expect(r0.error.code).toBe('vault_locked');
-
-      const open = mk({ passphrase: 'pp' });
-      const r = await open.handlers.vault_handoff(caller);
-      expect(r).toMatchObject({ ok: true, remainingMs: 60_000 });
-      const h = consumeUnlockHandoff(handoffFile, Date.now, fakeCipher);
-      expect(h?.passphrase).toBe('pp');
-      expect((h?.unlockedUntil ?? 0) - Date.now()).toBeGreaterThan(50_000);
-      const log = open.audit.records.find((x) => x.evt === 'vault_handoff');
-      expect(log).toMatchObject({ ok: true, remainingMs: 60_000 });
-      expect(JSON.stringify(open.audit.records)).not.toContain('pp');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
 describe('fill — Test Mode (FWL-035)', () => {
   const PIN = '{{vault:shop.payment.pinnumber}}';
 
-  it('켜져 있으면 grant 검증·소모까지 하고 입력만 건너뛴다 — 응답은 실제 fill과 같고 감사에만 dry:true', async () => {
+  it('켜져 있으면 grant 검증·소모까지 하고 입력만 건너뛴다 — 응답은 dryRun으로 알리고 감사에는 dry:true (ABR-030)', async () => {
     const { handlers, audit, state } = setup({}, undefined, createMemoryTestMode(true));
     const sid = await begin(handlers);
     const token = freshGrant(GRANT_KEY, { session_id: String(sid) });
     const r = await handlers.fill(caller, sid, ref, PIN, token);
-    expect(r).toEqual({ ok: true, filledFrom: 'shop.payment.pinnumber', len: 4 }); // dry 표식 없음
+    expect(r).toEqual({ ok: true, filledFrom: 'shop.payment.pinnumber', len: 4, dryRun: true });
+    expect(await handlers.vault_list(caller)).toMatchObject({ vaultOpen: true, testMode: true });
     expect(state.filled).toHaveLength(0);
     expect(state.intents.filter((i) => i.kind === 'fill' || i.kind === 'keypad')).toHaveLength(0);
     expect(audit.records.find((x) => x.evt === 'fill')).toMatchObject({ key: 'shop.payment.pinnumber', grant: true, dry: true });
@@ -334,14 +398,28 @@ describe('fill — Test Mode (FWL-035)', () => {
     expect(second.error.code).toBe('grant_invalid');
   });
 
-  it('키패드 grant 키도 버튼을 하나도 누르지 않는다', async () => {
+  it('키패드 grant 키는 키패드를 읽기만 한다 — dry 인텐트로 가고, 누르는 인텐트는 없다 (ABR-032)', async () => {
     const { handlers, audit, state } = setup({}, undefined, createMemoryTestMode(true));
     const sid = await begin(handlers);
     const token = freshGrant(GRANT_KEY, { session_id: String(sid) });
     const r = await handlers.fill(caller, sid, ref, '{{vault:shop.keypad.grantpin}}', token, KEYPAD);
-    expect(r).toEqual({ ok: true, filledFrom: 'shop.keypad.grantpin', len: 4 });
-    expect(state.intents.some((i) => i.kind === 'keypad')).toBe(false);
+    expect(r).toEqual({ ok: true, filledFrom: 'shop.keypad.grantpin', len: 4, dryRun: true });
+    expect(state.intents.filter((i) => i.kind === 'keypad')).toEqual([{ kind: 'keypad', ref, digitSelector: "img.kpd[aria-label='{digit}']", value: '5678', dry: true }]);
     expect(audit.records.find((x) => x.evt === 'fill')).toMatchObject({ mode: 'keypad', dry: true });
+    const auto = await handlers.fill(caller, sid, ref, '{{vault:shop.keypad.grantpin}}', freshGrant(GRANT_KEY, { session_id: String(sid), txn_id: 'txn-2' }), true);
+    expect(auto).toEqual({ ok: true, filledFrom: 'shop.keypad.grantpin', len: 4, dryRun: true });
+    expect(state.intents.at(-1)).toEqual({ kind: 'keypad_auto', ref, value: '5678', dry: true });
+  });
+
+  it('리허설에서 키패드를 못 읽으면 keypad_unresolved이고 grant는 남는다 — 실결제 전에 판독 실패가 드러난다 (ABR-032)', async () => {
+    const { handlers, state } = setup({}, undefined, createMemoryTestMode(true));
+    const sid = await begin(handlers);
+    const token = freshGrant(GRANT_KEY, { session_id: String(sid) });
+    state.failNext('keypad_unresolved');
+    const r = await handlers.fill(caller, sid, ref, '{{vault:shop.keypad.grantpin}}', token, true);
+    if (r.ok) throw new Error('should fail');
+    expect(r.error.code).toBe('keypad_unresolved');
+    expect((await handlers.fill(caller, sid, ref, '{{vault:shop.keypad.grantpin}}', token, true)).ok).toBe(true);
   });
 
   it('켜져 있어도 grant 없으면 여전히 grant_required, 위조면 grant_invalid', async () => {
@@ -363,6 +441,18 @@ describe('fill — Test Mode (FWL-035)', () => {
     expect(audit.records.find((x) => x.evt === 'fill')).not.toHaveProperty('dry');
   });
 
+  it('보류한 키는 key_held로 멈춘다 — 아무것도 입력하지 않고, Test Mode가 꺼지면 보류는 듣지 않는다 (FWL-056)', async () => {
+    const testMode = createMemoryTestMode(true, ['profile.personal.phone']);
+    const { handlers, audit, state } = setup({}, undefined, testMode);
+    const sid = await begin(handlers);
+    const r = await handlers.fill(caller, sid, ref, '{{vault:profile.personal.phone}}');
+    expect(r.ok ? 'filled' : r.error.code).toBe('key_held');
+    expect(state.filled).toHaveLength(0);
+    expect(audit.records.find((x) => x.evt === 'policy_denied')).toMatchObject({ rule: 'key_held', key: 'profile.personal.phone' });
+    testMode.set(false);
+    expect((await handlers.fill(caller, sid, ref, '{{vault:profile.personal.phone}}')).ok).toBe(true);
+  });
+
   it('꺼져 있으면 평소대로 입력한다', async () => {
     const { handlers, state } = setup({}, undefined, createMemoryTestMode(false));
     const sid = await begin(handlers);
@@ -373,18 +463,18 @@ describe('fill — Test Mode (FWL-035)', () => {
 });
 
 describe('세션 이어받기 (FWL-008)', () => {
-  it('session_list — 자기 세션만, 타겟 origin·브라우저·남은 TTL이 보인다', async () => {
+  it('session_list — 자기 세션만, 타겟 origin·남은 TTL이 보인다', async () => {
     const { handlers } = setup();
     const sid = await begin(handlers);
     await handlers.navigate(caller, sid, 'https://shop.com/cart');
 
-    const mine = await handlers.session_list(caller);
+    const mine = await handlers.session_list(caller, { agent: AGENT });
     if (!mine.ok) throw new Error('should succeed');
     expect(mine.sessions).toHaveLength(1);
-    expect(mine.sessions[0]).toMatchObject({ sessionId: sid, origin: 'https://shop.com', kind: 'browser', browser: 'chromium', headless: true });
+    expect(mine.sessions[0]).toMatchObject({ sessionId: sid, origin: 'https://shop.com', kind: 'browser' });
     expect(mine.sessions[0]!.ttlRemainingMs).toBeGreaterThan(0);
 
-    const others = await handlers.session_list({ client: 'other-device' });
+    const others = await handlers.session_list({ client: 'other-device' }, { agent: AGENT });
     if (!others.ok) throw new Error('should succeed');
     expect(others.sessions).toHaveLength(0);
   });
@@ -420,26 +510,7 @@ describe('세션 TTL', () => {
     await handlers.sweep_expired();
     expect(state.closed).toEqual([sid]);
     expect(audit.records.find((x) => x.evt === 'session_end')).toMatchObject({ sid, origin: 'https://shop.com', reason: 'ttl' });
-    expect((await handlers.session_begin(caller, { origin: 'https://shop.com' })).ok).toBe(true); // 리스도 풀렸다
-  });
-
-  it('sweep_expired — 금고 TTL 만료(열림→잠김)를 vault_lock 감사로 남긴다', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'wallet-handlers-'));
-    const file = join(dir, 'vault.dpapi');
-    writeVaultFile(file, 'pp', new Map([['profile.personal.phone', { type: 'phone', value: '01012345678', grant: false, public: false, label: 'Mobile' }]]), fakeCipher);
-    let t = 0;
-    const vault = createVault(file, { cipher: fakeCipher, ttlMs: 1_000, now: () => t });
-    const audit = createMemoryAudit();
-    const handlers = createHandlers({ vault, sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }), targets: new Map([['browser', fakeTarget().target]]), audit });
-    await handlers.sweep_expired();
-    expect(audit.records.filter((x) => x.evt === 'vault_lock')).toHaveLength(0); // 처음부터 잠김 — 전이 아님
-    await vault.unlock('pp');
-    await handlers.sweep_expired();
-    t += 1_000; // TTL 만료
-    await handlers.sweep_expired();
-    await handlers.sweep_expired();
-    expect(audit.records.filter((x) => x.evt === 'vault_lock')).toEqual([expect.objectContaining({ reason: 'ttl' })]); // 전이 1회만
-    rmSync(dir, { recursive: true, force: true });
+    expect((await handlers.session_begin(caller, { agent: AGENT, origin: 'https://shop.com' })).ok).toBe(true); // 리스도 풀렸다
   });
 
   it('wait의 timeoutMs는 1ms~30s로 묶인다 — 0은 Playwright에서 무제한이다', async () => {
@@ -492,42 +563,69 @@ describe('세션 경계', () => {
 });
 
 describe('세션 = origin 하나 (FWL-017)', () => {
-  it('같은 클라이언트의 두 번째 begin은 이전 세션을 닫고 이어받는다 — session_end reason replaced (FWL-036)', async () => {
+  it('같은 에이전트의 두 번째 begin은 이전 세션을 닫고 이어받는다 — session_end reason replaced (FWL-036)', async () => {
     const { target, closed } = fakeTarget();
     const audit = createMemoryAudit();
     const handlers = createHandlers({
-      vault: fakeVault(), sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }), targets: new Map([['browser', target]]), audit,
+      vaults: fakeVaults(), sessions: createSessionStore({ ttlMs: 60_000 }), targets: new Map([['browser', target]]), audit,
     });
-    const first = await handlers.session_begin(caller, { origin: 'https://shop.com' });
+    const first = await handlers.session_begin(caller, { agent: AGENT, origin: 'https://shop.com' });
     if (!first.ok) throw new Error('first begin failed');
-    const second = await handlers.session_begin(caller, { origin: 'https://shop.com' });
+    const second = await handlers.session_begin(caller, { agent: AGENT, origin: 'https://shop.com' });
     expect(second.ok).toBe(true);
     expect(closed).toContain(first.sessionId);
     const end = audit.records.find((r) => r.evt === 'session_end' && r.sid === first.sessionId);
     expect(end?.['reason']).toBe('replaced');
     expect((await handlers.session_status(caller, first.sessionId as SessionId)).ok).toBe(false);
-    // 다른 클라이언트는 여전히 막힌다
-    const other = await handlers.session_begin({ ...caller, client: 'key:other' }, { origin: 'https://shop.com' });
+    // 같은 계정의 다른 에이전트는 여전히 막힌다
+    const other = await handlers.session_begin(caller, { agent: 'laptop', origin: 'https://shop.com' });
     expect(other.ok).toBe(false);
     if (!other.ok) expect(other.error.code).toBe('lease_conflict');
   });
 
-  it('begin이 리스를 잡는다 — 다른 클라이언트의 두 번째 begin은 lease_conflict, end 후 재획득', async () => {
+  it('begin이 리스를 잡는다 — 같은 계정 다른 에이전트의 두 번째 begin은 lease_conflict, end 후 재획득', async () => {
     const { handlers, audit } = setup();
-    const other = { client: 'key:other' };
     const a = await begin(handlers);
-    const r = await handlers.session_begin(other, { origin: 'https://shop.com' });
+    const r = await handlers.session_begin(caller, { agent: 'laptop', origin: 'https://shop.com' });
     if (r.ok) throw new Error('should fail');
     expect(r.error.code).toBe('lease_conflict');
-    expect(audit.records.find((x) => x.evt === 'session_begin')).toMatchObject({ origin: 'https://shop.com', kind: 'browser', profile: { kind: 'browser', browser: 'chromium', headless: true } });
+    expect(audit.records.find((x) => x.evt === 'session_begin')).toMatchObject({ origin: 'https://shop.com', kind: 'browser', agent: AGENT });
     await handlers.session_end(caller, a);
-    expect((await handlers.session_begin(other, { origin: 'https://shop.com' })).ok).toBe(true);
+    expect((await handlers.session_begin(caller, { agent: 'laptop', origin: 'https://shop.com' })).ok).toBe(true);
+  });
+
+  it('다른 계정은 같은 origin에 따로 세션을 연다 — 컨텍스트가 계정마다 따로다 (ABR-019)', async () => {
+    const { handlers, state } = setup();
+    const a = await begin(handlers);
+    const b = await handlers.session_begin({ client: 'other-account' }, { agent: AGENT, origin: 'https://shop.com' });
+    if (!b.ok) throw new Error('other account begin failed');
+    expect(b.sessionId).not.toBe(a);
+    expect(state.opened).toEqual([
+      expect.objectContaining({ origin: 'https://shop.com', client: 'frony' }),
+      expect.objectContaining({ origin: 'https://shop.com', client: 'other-account' }),
+    ]);
+    // 서로의 세션은 보이지도 닫히지도 않는다
+    expect((await handlers.session_end({ client: 'other-account' }, a)).ok).toBe(false);
+    expect((await handlers.session_status(caller, a)).ok).toBe(true);
+  });
+
+  it('머신의 여유가 없으면 session_limit — 재시도할 수 있고 세션도 브라우저도 만들지 않는다', async () => {
+    const { target, opened } = fakeTarget();
+    const handlers = createHandlers({
+      vaults: fakeVaults(), sessions: createSessionStore({ ttlMs: 60_000 }), targets: new Map([['browser', target]]), audit: createMemoryAudit(),
+      hasRoom: () => false,
+    });
+    const r = await handlers.session_begin(caller, { agent: AGENT, origin: 'https://shop.com' });
+    if (r.ok) throw new Error('should fail');
+    expect(r.error).toMatchObject({ code: 'session_limit', retriable: true });
+    expect(opened).toEqual([]);
+    expect(await handlers.session_list(caller, { agent: AGENT })).toEqual({ ok: true, sessions: [] });
   });
 
   it('origin이 없거나 정확한 origin이 아니면 bad_request', async () => {
     const { handlers } = setup();
     for (const origin of [undefined, '', 'shop.com', 'https://shop.com/cart', 'ftp://shop.com']) {
-      const r = await handlers.session_begin(caller, { origin: origin as string });
+      const r = await handlers.session_begin(caller, { agent: AGENT, origin: origin as string });
       if (r.ok) throw new Error(`should fail: ${origin}`);
       expect(r.error.code).toBe('bad_request');
     }
@@ -554,31 +652,18 @@ describe('세션 = origin 하나 (FWL-017)', () => {
     expect(audit.records.some((x) => x.evt === 'policy_denied' && x.rule === 'session_origin')).toBe(true);
   });
 
-  it('브라우저 엔진·모드는 호출자가 session_begin에서 고른다 (FWL-055)', async () => {
-    const { target, opened } = fakeTarget();
-    const handlers = createHandlers({
-      vault: fakeVault(),
-      sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }),
-      targets: new Map([['browser', target]]),
-      audit: createMemoryAudit(),
-    });
-    const r = await handlers.session_begin(caller, { origin: 'https://bot.example', browser: 'chrome', headless: false });
-    expect(r.ok).toBe(true);
-    expect(opened[0]).toEqual({ origin: 'https://bot.example', kind: 'browser', browser: 'chrome', headless: false });
-  });
-
   it('요청한 kind의 타겟으로 라우팅된다 — 브라우저 타겟은 건드리지 않는다 (FWL-037)', async () => {
     const browser = fakeTarget();
     const stub = fakeTarget({ url: 'https://stub.example/' });
     const handlers = createHandlers({
-      vault: fakeVault(),
-      sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }),
+      vaults: fakeVaults(),
+      sessions: createSessionStore({ ttlMs: 60_000 }),
       targets: new Map([['browser', browser.target], ['stub', stub.target]]),
       audit: createMemoryAudit(),
     });
-    const r = await handlers.session_begin(caller, { origin: 'https://stub.example', kind: 'stub' });
+    const r = await handlers.session_begin(caller, { agent: AGENT, origin: 'https://stub.example', kind: 'stub' });
     if (!r.ok) throw new Error(r.error.code);
-    expect(stub.opened[0]).toEqual({ origin: 'https://stub.example', kind: 'stub' });
+    expect(stub.opened[0]).toEqual({ origin: 'https://stub.example', client: 'frony', kind: 'stub' });
     expect(browser.opened).toHaveLength(0);
     const sid = r.sessionId as SessionId;
     expect((await handlers.page_tree(caller, sid)).ok).toBe(true);
@@ -591,18 +676,83 @@ describe('세션 = origin 하나 (FWL-017)', () => {
 
   it('등록되지 않은 kind로 session_begin하면 bad_request (FWL-037)', async () => {
     const { handlers } = setup();
-    const r = await handlers.session_begin(caller, { origin: 'https://stub.example', kind: 'stub' });
+    const r = await handlers.session_begin(caller, { agent: AGENT, origin: 'https://stub.example', kind: 'stub' });
     if (r.ok) throw new Error('should fail');
     expect(r.error.code).toBe('bad_request');
   });
 
   it('browser 타겟이 없으면 기동을 거부한다', () => {
     expect(() => createHandlers({
-      vault: fakeVault(),
-      sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }),
+      vaults: fakeVaults(),
+      sessions: createSessionStore({ ttlMs: 60_000 }),
       targets: new Map(),
       audit: createMemoryAudit(),
     })).toThrow(/kind "browser"/);
+  });
+});
+
+describe('에이전트 소유 (ABR-014) — 한 클라이언트를 여러 에이전트가 나눠 쓴다', () => {
+  it('agent가 없거나 비었거나 65자면 bad_request — session_begin도 session_list도', async () => {
+    const { handlers } = setup();
+    for (const agent of [undefined, '', '   ', 'a'.repeat(65)]) {
+      const b = await handlers.session_begin(caller, { origin: 'https://shop.com', agent: agent as string });
+      if (b.ok) throw new Error(`begin should fail: ${agent}`);
+      expect(b.error).toMatchObject({ code: 'bad_request', message: 'agent must be a name of 1 to 64 characters' });
+      const l = await handlers.session_list(caller, { agent: agent as string });
+      if (l.ok) throw new Error(`list should fail: ${agent}`);
+      expect(l.error.code).toBe('bad_request');
+    }
+    expect((await handlers.session_begin(caller, { origin: 'https://shop.com', agent: 'a'.repeat(64) })).ok).toBe(true);
+  });
+
+  it('열린 세션이 있는 에이전트가 다른 origin에 begin하면 agent_session_open — 열린 origin과 sessionId를 알린다', async () => {
+    const { handlers } = setup();
+    const sid = await begin(handlers);
+    const r = await handlers.session_begin(caller, { origin: 'https://other.com', agent: AGENT });
+    if (r.ok) throw new Error('should fail');
+    expect(r.error.code).toBe('agent_session_open');
+    expect(r.error.retriable).toBe(false);
+    expect(r.error.message).toContain('https://shop.com');
+    expect(r.error.message).toContain(sid);
+  });
+
+  it('다른 에이전트가 쥔 origin은 lease_conflict — 메시지가 쥔 에이전트를 부른다', async () => {
+    const { handlers } = setup();
+    await begin(handlers);
+    const r = await handlers.session_begin(caller, { origin: 'https://shop.com', agent: 'laptop' });
+    if (r.ok) throw new Error('should fail');
+    expect(r.error.code).toBe('lease_conflict');
+    expect(r.error.message).toBe('origin held by agent "groceries"');
+  });
+
+  it('거절된 begin도 감사에 남는다 — 응답 유실과 거절을 가를 수 있게 (ABR-031)', async () => {
+    const { handlers, audit } = setup();
+    await begin(handlers);
+    await handlers.session_begin(caller, { origin: 'https://other.com', agent: AGENT });
+    await handlers.session_begin(caller, { origin: 'https://shop.com', agent: 'laptop' });
+    const refused = audit.records.filter((x) => x.evt === 'action_failed' && x.kind === 'session_begin');
+    expect(refused).toMatchObject([
+      { sid: null, origin: 'https://other.com', code: 'agent_session_open', agent: AGENT },
+      { sid: null, origin: 'https://shop.com', code: 'lease_conflict', agent: 'laptop' },
+    ]);
+  });
+
+  it('session_list는 이름을 댄 에이전트의 세션만 돌려준다', async () => {
+    const { handlers } = setup();
+    const mine = await begin(handlers);
+    const theirs = await handlers.session_begin(caller, { origin: 'https://other.com', agent: 'laptop' });
+    if (!theirs.ok) throw new Error('other agent begin failed');
+    const list = await handlers.session_list(caller, { agent: AGENT });
+    if (!list.ok) throw new Error('should succeed');
+    expect(list.sessions.map((x) => x.sessionId)).toEqual([mine]);
+  });
+
+  it('session_begin 감사에는 agent가 남고 profile은 없다 — 앞뒤 공백은 걷힌다', async () => {
+    const { handlers, audit } = setup();
+    expect((await handlers.session_begin(caller, { origin: 'https://shop.com', agent: '  groceries  ' })).ok).toBe(true);
+    const log = audit.records.find((x) => x.evt === 'session_begin');
+    expect(log).toMatchObject({ agent: 'groceries', kind: 'browser' });
+    expect(log).not.toHaveProperty('profile');
   });
 });
 
@@ -611,8 +761,8 @@ describe('저장 로그인 힌트 (FWL-046) — 서버는 주입 여부만 알�
     const state = fakeTarget({ url: 'https://shop.com/', ...over });
     const audit = createMemoryAudit();
     const handlers = createHandlers({
-      vault: fakeVault(),
-      sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }),
+      vaults: fakeVaults(),
+      sessions: createSessionStore({ ttlMs: 60_000 }),
       targets: new Map([['browser', state.target]]),
       audit,
     });
@@ -620,13 +770,13 @@ describe('저장 로그인 힌트 (FWL-046) — 서버는 주입 여부만 알�
   }
 
   async function sessionCount(handlers: ReturnType<typeof createHandlers>): Promise<number> {
-    const list = await handlers.session_list(caller);
+    const list = await handlers.session_list(caller, { agent: AGENT });
     return list.ok ? list.sessions.length : -1;
   }
 
   it('저장 컨텍스트를 주입했으면 storedLogin:true — begin에서 페이지로 이동하지 않는다', async () => {
     const { handlers, state } = setup({ storedLogin: true });
-    const r = await handlers.session_begin(caller, { origin: 'https://shop.com' });
+    const r = await handlers.session_begin(caller, { agent: AGENT, origin: 'https://shop.com' });
     if (!r.ok) throw new Error('should open');
     expect(r.storedLogin).toBe(true);
     expect(state.visited).toEqual([]);
@@ -634,112 +784,11 @@ describe('저장 로그인 힌트 (FWL-046) — 서버는 주입 여부만 알�
 
   it('저장 컨텍스트가 없으면 storedLogin:false — 세션은 열린다', async () => {
     const { handlers, state } = setup();
-    const r = await handlers.session_begin(caller, { origin: 'https://shop.com' });
+    const r = await handlers.session_begin(caller, { agent: AGENT, origin: 'https://shop.com' });
     if (!r.ok) throw new Error('should open');
     expect(r.storedLogin).toBe(false);
     expect(state.closed).toEqual([]);
     expect(await sessionCount(handlers)).toBe(1);
-  });
-
-  it('저장 로그인이 있는 origin인데 금고가 잠겨 있으면 vault_locked — 세션이 남지 않는다', async () => {
-    // main.ts의 storageStateFor가 던지는 예외가 open() 밖으로 그대로 나온다
-    const { handlers } = setup({ openError: new VaultLockedError() });
-    const r = await handlers.session_begin(caller, { origin: 'https://shop.com' });
-    if (r.ok) throw new Error('should fail');
-    expect(r.error.code).toBe('vault_locked');
-    expect(await sessionCount(handlers)).toBe(0);
-  });
-});
-
-describe('origin별 기동 조합 기억 (FWL-065)', () => {
-  const ORIGIN = 'https://bot.example';
-  /** 기억 저장소를 물린 핸들러 한 벌. openError를 주면 기동 실패 경로를 탄다 */
-  function withMemory(remembered?: { browser: 'chromium' | 'chrome'; headless: boolean }, over: FakeTargetOptions = {}) {
-    const state = fakeTarget(over);
-    const audit = createMemoryAudit();
-    const originProfiles = createMemoryOriginProfiles(
-      remembered ? { [ORIGIN]: { ...remembered, at: '2026-09-13T00:00:00.000Z' } } : {},
-    );
-    const handlers = createHandlers({
-      vault: fakeVault(),
-      sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }),
-      targets: new Map([['browser', state.target]]),
-      audit,
-      originProfiles,
-    });
-    return { handlers, audit, state, originProfiles };
-  }
-
-  it('로그인까지 간 세션의 조합을 기억한다 — 다음 세션은 생략해도 그 조합으로 열린다', async () => {
-    const { handlers, originProfiles, state } = withMemory();
-    const r = await handlers.session_begin(caller, { origin: ORIGIN, browser: 'chrome', headless: false });
-    if (!r.ok) throw new Error(r.error.code);
-    expect(originProfiles.get(ORIGIN)).toBeUndefined(); // 아직 로그인을 단언하지 않았다
-    await handlers.session_end(caller, r.sessionId, true);
-    expect(originProfiles.get(ORIGIN)).toMatchObject({ browser: 'chrome', headless: false });
-
-    const again = await handlers.session_begin(caller, { origin: ORIGIN });
-    expect(again.ok).toBe(true);
-    expect(state.opened[1]).toEqual({ origin: ORIGIN, kind: 'browser', browser: 'chrome', headless: false });
-  });
-
-  it('loggedIn 없이 끝난 세션은 아무것도 가르치지 않는다 — 차단은 정상 종료로 도착한다', async () => {
-    const { handlers, originProfiles } = withMemory();
-    const r = await handlers.session_begin(caller, { origin: ORIGIN, browser: 'chromium', headless: true });
-    if (!r.ok) throw new Error(r.error.code);
-    await handlers.session_end(caller, r.sessionId);
-    expect(originProfiles.get(ORIGIN)).toBeUndefined();
-  });
-
-  it('호출자가 고르지 않은 기본값은 배우지 않는다 — keepalive가 틀린 조합을 굳히는 걸 막는다', async () => {
-    const { handlers, originProfiles } = withMemory();
-    const r = await handlers.session_begin(caller, { origin: ORIGIN }); // 조합 생략 → chromium/headless 기본값
-    if (!r.ok) throw new Error(r.error.code);
-    await handlers.session_end(caller, r.sessionId, true);
-    expect(originProfiles.get(ORIGIN)).toBeUndefined();
-  });
-
-  it('지목한 조합은 기억과 달라도 그대로 연다 — 기억이 호출자를 막지 않는다 (FWL-067)', async () => {
-    const { handlers, state } = withMemory({ browser: 'chrome', headless: false });
-    const r = await handlers.session_begin(caller, { origin: ORIGIN, browser: 'chromium', headless: true });
-    expect(r.ok).toBe(true);
-    expect(state.opened[0]).toEqual({ origin: ORIGIN, kind: 'browser', browser: 'chromium', headless: true });
-  });
-
-  it('사이트가 바뀌어도 기억을 새 조합으로 갈아탈 수 있다 — 막혔다면 write-once가 됐을 경로다 (FWL-067)', async () => {
-    const { handlers, originProfiles } = withMemory({ browser: 'chromium', headless: true });
-    const r = await handlers.session_begin(caller, { origin: ORIGIN, browser: 'chrome', headless: false });
-    if (!r.ok) throw new Error(r.error.code);
-    await handlers.session_end(caller, r.sessionId, true);
-    expect(originProfiles.get(ORIGIN)).toMatchObject({ browser: 'chrome', headless: false });
-  });
-
-  it('일부만 지목해도 기억은 끼어들지 않는다 — headless만 준 경우도 호출자 뜻대로다', async () => {
-    const { handlers, state } = withMemory({ browser: 'chrome', headless: false });
-    const r = await handlers.session_begin(caller, { origin: ORIGIN, headless: true });
-    expect(r.ok).toBe(true);
-    expect(state.opened[0]).toEqual({ origin: ORIGIN, kind: 'browser', browser: 'chromium', headless: true });
-  });
-
-  it('기억한 조합이 아예 못 뜨면 기억을 버린다 — 크롬이 사라져도 영구히 막히지 않는다', async () => {
-    const { handlers, originProfiles } = withMemory(
-      { browser: 'chrome', headless: false },
-      { openError: new TargetError('browser_unavailable', 'not_installed') },
-    );
-    const r = await handlers.session_begin(caller, { origin: ORIGIN });
-    if (r.ok) throw new Error('should fail');
-    expect(r.error.code).toBe('browser_unavailable');
-    expect(originProfiles.get(ORIGIN)).toBeUndefined();
-  });
-
-  it('기억 저장소가 아예 없어도 동작은 같다 — 지목한 조합이 늘 이긴다', async () => {
-    const { handlers, state } = setup();
-    const r = await handlers.session_begin(caller, { origin: 'https://shop.com', browser: 'chrome', headless: false });
-    if (!r.ok) throw new Error(r.error.code);
-    await handlers.session_end(caller, r.sessionId, true);
-    const second = await handlers.session_begin(caller, { origin: 'https://shop.com', browser: 'chromium', headless: true });
-    expect(second.ok).toBe(true);
-    expect(state.opened[1]).toMatchObject({ browser: 'chromium', headless: true });
   });
 });
 
@@ -774,19 +823,19 @@ describe('감사 로그로 세션 재구성 (FWL-030)', () => {
     });
   });
 
-  it('세션 시작 실패도 남는다 — 프로필과 원인 분류까지, 응답에는 원인이 안 나간다 (FWL-063)', async () => {
+  it('세션 시작 실패도 남는다 — 원인 분류까지, 응답에는 원인이 안 나간다 (FWL-063)', async () => {
     const { handlers, audit } = setup({ openError: new TargetError('browser_unavailable', 'not_installed') });
-    const r = await handlers.session_begin(caller, { origin: 'https://shop.com', browser: 'chrome', headless: false });
+    const r = await handlers.session_begin(caller, { agent: AGENT, origin: 'https://shop.com' });
     if (r.ok) throw new Error('should fail');
     expect(r.error.code).toBe('browser_unavailable');
     expect(r.error.message).toBe('browser_unavailable'); // 호스트 사정은 호출자에게 알리지 않는다
     const log = audit.records.find((x) => x.evt === 'action_failed' && (x as { kind?: string }).kind === 'session_begin');
     expect(log).toMatchObject({
       code: 'browser_unavailable',
-      reason: 'not_installed', // 운영자는 이걸 보고 Chrome을 고칠지 로그온을 할지 안다
+      reason: 'not_installed', // 운영자는 이걸 보고 Chrome을 설치할지 디스플레이를 붙일지 안다
       origin: 'https://shop.com',
-      profile: { kind: 'browser', browser: 'chrome', headless: false },
     });
+    expect(log).not.toHaveProperty('profile');
   });
 
   it('page_tree는 세대와 페이지 수를 남긴다 — 트리 본문은 남기지 않는다', async () => {
@@ -813,83 +862,80 @@ describe('감사 로그로 세션 재구성 (FWL-030)', () => {
   });
 });
 
-describe('fill — Test Mode 보류 키 (FWL-056)', () => {
-  it('Test Mode가 켜져 있을 때만 key_held로 막는다 — 아무것도 입력하지 않고 감사에 policy_denied', async () => {
-    const on = setup({}, undefined, createMemoryTestMode(true, ['profile.personal.phone']));
-    const sid = await begin(on.handlers);
-    const r = await on.handlers.fill(caller, sid, ref, '{{vault:profile.personal.phone}}');
-    if (r.ok) throw new Error('should fail');
-    expect(r.error.code).toBe('key_held');
-    expect(on.state.filled).toHaveLength(0);
-    expect(on.audit.records.find((x) => x.evt === 'policy_denied')).toMatchObject({ key: 'profile.personal.phone', rule: 'key_held' });
+describe('vault_list', () => {
+  it('이름·타입·grant·사이트만 싣는다 — 값도 길이도 없다', async () => {
+    const { handlers } = setup();
+    const r = await handlers.vault_list(caller);
+    if (!r.ok) throw new Error('vault_list failed');
+    // 카드번호는 값도 길이도 나가지 않는다 — 여기가 뚫리면 프로젝트 전체가 무의미하다
+    expect(r.keys.find((k) => k.name === 'card.personal.number')).toEqual({ name: 'card.personal.number', type: 'card', grant: false, site: null });
+    expect(r.keys.find((k) => k.name === 'shop.payment.pinnumber')).toEqual({ name: 'shop.payment.pinnumber', type: 'text', grant: true, site: 'https://shop.com' });
+    expect(r.keys.find((k) => k.name === 'other.login.password')?.site).toBe('https://other.com');
+    for (const k of r.keys) expect(Object.keys(k).sort()).toEqual(['grant', 'name', 'site', 'type']);
+    expect(JSON.stringify(r)).not.toContain('1234567812345678');
+  });
 
-    // 꺼져 있으면 같은 보류 목록이어도 평소대로 채운다
-    const off = setup({}, undefined, createMemoryTestMode(false, ['profile.personal.phone']));
-    const sid2 = await begin(off.handlers);
-    expect((await off.handlers.fill(caller, sid2, ref, '{{vault:profile.personal.phone}}')).ok).toBe(true);
-    expect(off.state.filled[0]?.value).toBe('01012345678');
+  it('금고는 호출 계정의 것만 보인다 — 금고가 없는 계정은 vaultOpen false, 키 없음 (ABR-019)', async () => {
+    const { handlers } = setup();
+    const mine = await handlers.vault_list(caller);
+    if (!mine.ok) throw new Error('vault_list failed');
+    expect(mine.vaultOpen).toBe(true);
+    const other = await handlers.vault_list({ client: 'other-account' });
+    expect(other).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [] });
   });
 });
 
-describe('공개 값 (FWL-080)', () => {
-  const PUB = {
-    ...ENTRIES,
-    'card.personal.issuer': { type: 'text', value: '카카오뱅크', grant: false, public: true, label: 'Issuer' },
-    'passport.personal.country': { type: 'text', value: 'south korea', grant: false, public: true, label: 'Country' },
-  } as const;
-
-  function pubSetup() {
-    const vault = fakeVault({ entries: { ...PUB } });
+describe('stored_login_clear (ABR-019)', () => {
+  it('호출 계정과 origin으로 지우고, 지웠는지를 돌려주며 감사에 남긴다', async () => {
+    const calls: Array<[string, string]> = [];
     const audit = createMemoryAudit();
     const handlers = createHandlers({
-      vault,
-      sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }),
-      targets: new Map([['browser', fakeTarget({ url: 'https://shop.com/checkout' }).target]]),
-      audit,
-      grantKey: GRANT_KEY,
+      vaults: fakeVaults(), sessions: createSessionStore({ ttlMs: 60_000 }), targets: new Map([['browser', fakeTarget().target]]), audit,
+      clearStoredLogin: (client, origin) => {
+        calls.push([client, origin]);
+        return true;
+      },
     });
-    return { vault, handlers, audit };
-  }
-
-  it('vault_list는 public 항목만 값을 싣고, 나머지는 이름·타입·플래그뿐이다', async () => {
-    const { handlers } = pubSetup();
-    const r = await handlers.vault_list(caller);
-    if (!r.ok) throw new Error('vault_list failed');
-
-    expect(r.keys.find((k) => k.name === 'card.personal.issuer')).toEqual({
-      name: 'card.personal.issuer', type: 'text', grant: false, public: true, label: 'Issuer', value: '카카오뱅크',
-    });
-    // 카드번호는 값도 길이도 나가지 않는다 — 여기가 뚫리면 프로젝트 전체가 무의미하다
-    expect(r.keys.find((k) => k.name === 'card.personal.number')).toEqual({
-      name: 'card.personal.number', type: 'card', grant: false, public: false, label: 'Card number',
-    });
-    for (const k of r.keys) expect(k).not.toHaveProperty('len');
+    expect(await handlers.stored_login_clear(caller, 'https://shop.com')).toEqual({ ok: true, cleared: true });
+    expect(calls).toEqual([['frony', 'https://shop.com']]);
+    expect(audit.records.find((r) => r.evt === 'stored_login_clear')).toMatchObject({ client: 'frony', origin: 'https://shop.com', cleared: true });
   });
 
-  it('public 값은 스크러버를 통과한다 — 이걸 안 하면 알려주려던 값이 페이지에서 지워진다', () => {
-    const { vault, audit } = pubSetup();
-    // 실제로 만났던 모양 그대로: 드롭다운 항목 이름 안에 카드사가 들어 있다
-    const tree = { tree: '- clickable "카카오뱅크카드"\n- text "여권 국가: south korea"\n- text "카드 1234567812345678"' };
-    const out = scrub({ ok: true as const, ...tree }, egressContext(vault, audit, 'page_tree', null));
-
-    expect((out as unknown as { tree: string }).tree).toContain('- clickable "카카오뱅크카드"');
-    expect((out as unknown as { tree: string }).tree).toContain('south korea');
-    // 같은 응답 안에서 public이 아닌 값은 여전히 지워진다
-    expect((out as unknown as { tree: string }).tree).toContain('[REDACTED:card.personal.number]');
-    expect((out as unknown as { tree: string }).tree).not.toContain('1234567812345678');
-  });
-
-  it('public 값도 평소대로 채운다 — 읽기 전용 메타가 아니라 그냥 금고 값이다', async () => {
-    const state = fakeTarget({ url: 'https://shop.com/checkout' });
+  it('정확한 origin이 아니면 bad_request — 아무것도 지우지 않는다', async () => {
+    let called = false;
     const handlers = createHandlers({
-      vault: fakeVault({ entries: { ...PUB } }),
-      sessions: createSessionStore({ ttlMs: 60_000, maxConcurrent: 2 }),
-      targets: new Map([['browser', state.target]]),
-      audit: createMemoryAudit(),
-      grantKey: GRANT_KEY,
+      vaults: fakeVaults(), sessions: createSessionStore({ ttlMs: 60_000 }), targets: new Map([['browser', fakeTarget().target]]), audit: createMemoryAudit(),
+      clearStoredLogin: () => (called = true),
     });
+    for (const bad of ['https://shop.com/login', 'shop.com', 'file:///c:/x']) {
+      const r = await handlers.stored_login_clear(caller, bad);
+      expect(r.ok ? null : r.error.code).toBe('bad_request');
+    }
+    expect(called).toBe(false);
+  });
+});
+
+describe('브라우저 기본 대화상자 (ABR-036)', () => {
+  const CONFIRM = { type: 'confirm', message: '선택한 상품을 삭제하시겠습니까?', answer: 'dismissed' } as const;
+
+  it('click은 acceptDialog를 어댑터에 넘기고, 서버가 답한 창을 응답에 싣는다 — 감사에는 종류와 답만', async () => {
+    const { handlers, audit, state } = setup({ dialogs: [CONFIRM] });
     const sid = await begin(handlers);
-    expect((await handlers.fill(caller, sid, ref, '{{vault:passport.personal.country}}')).ok).toBe(true);
-    expect(state.filled[0]?.value).toBe('south korea');
+    const r = await handlers.click(caller, sid, ref, true);
+    expect(state.intents.at(-1)).toEqual({ kind: 'click', ref, acceptDialog: true });
+    expect(r).toEqual({ ok: true, url: 'https://shop.com/checkout', dialogs: [CONFIRM] });
+    const logged = audit.records.filter((x) => x.evt === 'dialog');
+    expect(logged).toEqual([expect.objectContaining({ type: 'confirm', answer: 'dismissed' })]);
+    expect(JSON.stringify(logged)).not.toContain('삭제하시겠습니까'); // 문구는 사이트 글이다 — 감사에는 싣지 않는다 (규칙 5)
+    // 한 번 알린 창은 다음 응답에 다시 나오지 않는다
+    expect(await handlers.click(caller, sid, ref)).toEqual({ ok: true, url: 'https://shop.com/checkout' });
+    expect(state.intents.at(-1)).toEqual({ kind: 'click', ref });
+  });
+
+  it('호출 사이에 뜬 창은 다음 page_tree가 알린다', async () => {
+    const { handlers } = setup({ dialogs: [{ ...CONFIRM, type: 'alert', message: '최소 주문금액은 15,000원입니다' }] });
+    const sid = await begin(handlers);
+    const r = await handlers.page_tree(caller, sid);
+    expect(r).toMatchObject({ ok: true, dialogs: [{ type: 'alert', message: '최소 주문금액은 15,000원입니다', answer: 'dismissed' }] });
   });
 });

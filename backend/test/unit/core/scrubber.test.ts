@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { scrubDeep, toScrubEntry } from '@wallet/core';
+import { scrubDeep, toScrubEntry } from '@autoro/core';
 
 const card = toScrubEntry('card.personal.number', '1111222233334444', 'card');
 const phone = toScrubEntry('phone', '01012345678', 'phone');

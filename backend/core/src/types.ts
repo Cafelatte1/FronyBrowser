@@ -50,7 +50,7 @@ export type SnapshotOptions = {
  *
  * 입력창은 마스크 박스로 덮인 채 찍힌다 — 규칙 1의 경계선을 픽셀에도 그은 것이다.
  * 사이트가 **화면에 표시한** 값(배송지 이름·전화·주소)은 가려지지 않는다. 그건 스크러버의 영역인데,
- * PNG는 사후 치환이 불가능하다 (규칙 3 예외 — CLAUDE.md 참조).
+ * PNG는 사후 치환이 불가능하다 (규칙 3 예외 — docs/decisions.md 참조).
  */
 export type PageImage = {
   readonly png: Uint8Array;
@@ -113,42 +113,43 @@ export function formatRef(gen: number, index: number): Ref {
 // 에러 모델 (8.3)
 // ─────────────────────────────────────────────────────────────
 
+/**
+ * next는 코드마다 에이전트가 지금 할 일이다 (ABR-039) — instructions를 보여 주지 않는 클라이언트에서도
+ * 툴 결과는 늘 읽히므로, 무엇을 다시 부를지와 사람에게 무엇을 말할지를 오류가 직접 싣는다
+ */
+const STOP = 'Never retry this. Tell the user in plain words why you stopped, and stop.';
+
 export const ERROR_CODES = {
-  unauthorized: { retriable: false },
-  bad_request: { retriable: false },
-  vault_locked: { retriable: false },
-  key_not_found: { retriable: false },
-  /** 만들려는 것이 이미 있다 (FWL-056) — 금고 파일이 있는 채로 create를 부른 경우 */
-  already_exists: { retriable: false },
-  /** 운영자가 Test Mode 주행에서 이 키를 보류했다 (FWL-056). 아무것도 입력하지 않았다 — 빈 칸을 제출하지 말고 멈춘다 */
-  key_held: { retriable: false },
-  origin_not_permitted: { retriable: false },
-  grant_required: { retriable: false },
-  grant_invalid: { retriable: false },
-  stale_ref: { retriable: true },
-  ref_not_found: { retriable: false },
-  element_not_actionable: { retriable: true },
+  bad_request: { retriable: false, next: 'Fix the argument the message names and call again.' },
+  key_not_found: { retriable: false, next: `The vault holds no such key: check the name in vault_list. If it is not there, the user adds it on their vault page. ${STOP}` },
+  /** 이 계정의 금고가 연결돼 있지 않거나 잠겨 있다 — 사용자가 금고를 열어야 한다 */
+  vault_not_open: { retriable: false, next: `No vault is open for this account, so you cannot sign in or pay here. ${STOP}` },
+  origin_not_permitted: {
+    retriable: false,
+    next: 'From open_url: that URL is on another site — session_end, then session_begin on that site. From fill_field: the key belongs to another site — vault_list shows each key\'s site.',
+  },
+  grant_required: { retriable: false, next: 'This key needs grant, the pay grant token from the service that approved the purchase: fill_field again only with one. Without one, tell the user in plain words why you stopped, and stop.' },
+  grant_invalid: { retriable: false, next: `The grant is expired, already used or for another session. ${STOP}` },
+  stale_ref: { retriable: true, next: 'Take a new page_tree and use its refs.' },
+  ref_not_found: { retriable: false, next: 'That ref is not on the current page: take a new page_tree and use its refs.' },
+  element_not_actionable: { retriable: true, next: 'The element is hidden, covered or disabled: scroll_to_element to it or finish the step that enables it, take page_tree, and try again.' },
   /** 스프라이트 키패드의 자리→숫자 판독 실패 (FWL-038). 아무것도 누르지 않았다. 마크업·스프라이트가 바뀐 것 — 재시도로 풀리지 않는다 */
-  keypad_unresolved: { retriable: false },
-  session_not_found: { retriable: false },
-  session_expired: { retriable: false },
-  session_limit: { retriable: true },
-  lease_conflict: { retriable: true },
-  browser_unavailable: { retriable: false },
-  approval_denied: { retriable: false },
-  approval_expired: { retriable: false },
-  navigation_failed: { retriable: true },
-  timeout: { retriable: true },
-} as const satisfies Record<string, { retriable: boolean }>;
+  keypad_unresolved: { retriable: false, next: `The secure keypad could not be read and nothing was pressed. Never click its digits yourself. ${STOP}` },
+  /** 운영자가 Test Mode 주행에서 보류한 키 (FWL-056) — 빈 칸을 제출하지 말고 멈추라는 뜻이다 */
+  key_held: { retriable: false, next: `The user held this key back from test runs: do not submit the form without it. ${STOP}` },
+  session_not_found: { retriable: false, next: 'session_list with your agent name finds your session; if there is none, session_begin again.' },
+  session_expired: { retriable: false, next: 'session_begin again; a stored login comes back if the last session ended signed in.' },
+  session_limit: { retriable: true, next: 'The server is short of memory: wait a few minutes and call session_begin again.' },
+  lease_conflict: { retriable: true, next: 'Another agent of this account holds the site: wait a minute and call session_begin again.' },
+  agent_session_open: { retriable: false, next: 'End the session the message names with session_end, then call session_begin again.' },
+  browser_unavailable: { retriable: false, next: `Chrome could not start on the server. ${STOP}` },
+  approval_denied: { retriable: false, next: STOP },
+  approval_expired: { retriable: false, next: STOP },
+  navigation_failed: { retriable: true, next: 'Take page_tree to see where the page is, then try again once.' },
+  timeout: { retriable: true, next: 'Take page_tree to see the state of the page, then try again.' },
+} as const satisfies Record<string, { retriable: boolean; next: string }>;
 
 export type ErrorCode = keyof typeof ERROR_CODES;
-
-/**
- * 세션이 도는 브라우저 프로필. session_begin에서 호출자가 고른다 (FWL-055).
- *   chromium — Playwright 새 headless Chromium (기본)
- *   chrome   — 시스템에 설치된 실제 Chrome 채널 (봇탐지가 센 사이트용, 서버에 없으면 browser_unavailable)
- */
-export type BrowserProfile = 'chromium' | 'chrome';
 
 /**
  * 세션이 붙는 타겟의 종류 (FWL-037). 'browser'가 내장이고, 다른 종류는 어댑터가 ActionTarget을
@@ -157,41 +158,27 @@ export type BrowserProfile = 'chromium' | 'chrome';
  */
 export type TargetKind = string;
 
-/**
- * 브라우저 타겟의 기동 프로필 = 엔진 + 모드. 둘 다 session_begin에서 호출자가 정한다 (FWL-055).
- * headful은 interactive 로그온이 있는 환경에서만 뜬다 — 못 띄우면 browser_unavailable.
- */
-export type BrowserLaunchProfile = {
-  readonly kind: 'browser';
-  readonly browser: BrowserProfile;
-  readonly headless: boolean;
-};
-
-/** 브라우저가 아닌 종류 — 기동 옵션은 그 어댑터가 정의한다. 지금은 kind만 있다 */
-export type OtherLaunchProfile = {
+/** 세션을 띄우는 방식. 지금은 타겟 종류뿐이다 — 브라우저는 늘 헤드풀 Google Chrome이라 고를 것이 없다 */
+export type LaunchProfile = {
   readonly kind: TargetKind;
 };
 
-/** 세션을 띄우는 방식. kind로 구분한다 — 브라우저 전용 필드는 브라우저 어댑터만 본다 */
-export type LaunchProfile = BrowserLaunchProfile | OtherLaunchProfile;
-
-export function isBrowserProfile(p: LaunchProfile): p is BrowserLaunchProfile {
-  return p.kind === 'browser' && 'browser' in p && 'headless' in p;
-}
-
-export type WalletError = {
+export type ToolError = {
   readonly code: ErrorCode;
   /** 사람이 읽는 용도. 값이 절대 들어가지 않는다 (규칙 5) */
   readonly message: string;
   readonly retriable: boolean;
+  /** 지금 할 일 — 다시 부를 툴이나 사람에게 말하고 멈추라는 것 (ABR-039) */
+  readonly next: string;
 };
 
-export type Failure = { readonly ok: false; readonly error: WalletError };
+export type Failure = { readonly ok: false; readonly error: ToolError };
 export type Success<T> = { readonly ok: true } & T;
 export type Result<T> = Success<T> | Failure;
 
 export function fail(code: ErrorCode, message: string): Failure {
-  return { ok: false, error: { code, message, retriable: ERROR_CODES[code].retriable } };
+  const { retriable, next } = ERROR_CODES[code];
+  return { ok: false, error: { code, message, retriable, next } };
 }
 
 /**

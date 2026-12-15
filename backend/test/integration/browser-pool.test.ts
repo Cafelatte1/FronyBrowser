@@ -3,11 +3,11 @@
  * 다음 open이 다시 띄운다. 그 사이 새 컨텍스트가 열리면 종료는 취소된다.
  */
 
-import type { SessionId } from '@wallet/core';
+import type { SessionId } from '@autoro/core';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createBrowserPool } from '@wallet/app';
+import { createBrowserPool } from '@autoro/app';
 
-const pool = createBrowserPool({ idleMs: 300 });
+const pool = createBrowserPool({ idleMs: 300, testLaunch: true });
 const A = 's_a' as SessionId;
 const B = 's_b' as SessionId;
 

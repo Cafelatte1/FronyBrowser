@@ -1,6 +1,6 @@
 {
   "name": "fronybrowser",
-  "version": "0.38.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,24 +10,23 @@
     "backend/core",
     "backend/app",
     "backend/api",
-    "backend/cli",
-    "frontend"
+    "backend/cli"
   ],
   "scripts": {
-    "build": "tsc --build && npm run -w frontend build",
+    "build": "tsc --build",
     "clean": "tsc --build --clean",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --build",
-    "vault": "tsx backend/cli/src/index.ts",
-    "test:unit": "vitest run --project unit --project frontend",
+    "keypad-template": "tsx backend/cli/src/index.ts",
+    "vault": "tsx backend/cli/src/vault.ts",
+    "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
-    "test:live": "cross-env WALLET_LIVE=1 vitest run --project live"
+    "test:live": "cross-env AUTORO_LIVE=1 vitest run --project live"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "cross-env": "^10.1.0",
-    "jsdom": "^30.0.1",
     "tsx": "^4.23.13",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

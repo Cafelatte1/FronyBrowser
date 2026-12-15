@@ -1,22 +1,20 @@
 /**
  * 모든 응답이 통과하는 단일 지점 (규칙 3).
  *
- * 입구가 HTTP·MCP 둘이므로 어느 한쪽에 두면 다른 쪽이 스크러버를 우회한다.
- * HTTP 소비자라고 건너뛰지 않는다 — 그쪽이 응답을 자기 LLM에 먹일지
- * wallet은 알 수 없다.
+ * 입구(MCP) 안에 스크럽을 넣지 않고 따로 두는 이유: 입구가 늘어도 우회로가 생기지 않게 하기 위해서다.
  *
  * `ScrubbedResponse`를 만드는 코드는 이 파일의 `scrub()` 하나뿐이다.
  * 핸들러가 평범한 객체를 반환하면 컴파일이 실패한다.
  */
 
-import type { Failure, Result, ScrubbedResponse, ScrubEntry } from '@wallet/core';
-import { scrubDeep } from '@wallet/core';
+import type { Failure, Result, ScrubbedResponse, ScrubEntry } from '@autoro/core';
+import { scrubDeep } from '@autoro/core';
 
 export type EgressContext = {
   /** scrub_hit 감사 기록에 남길 핸들러 이름 (12절) */
   readonly handler: string;
   readonly url: string | null;
-  /** live vault 값의 variants(). 잠긴 키는 목록에 없다 — 구조적 필터가 1차 방어인 이유 (11절) */
+  /** 금고 값의 variants(). 금고에 없는 값은 여기서 못 잡는다 — 구조적 필터(규칙 1)가 1차 방어인 이유 (11절) */
   readonly scrubEntries: ReadonlyArray<ScrubEntry>;
   readonly onScrubHit: (hit: { key: string; count: number; handler: string; url: string | null }) => void;
 };

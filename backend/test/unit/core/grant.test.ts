@@ -7,11 +7,11 @@
 
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { markGrantUsed, verifyPayGrant } from '@wallet/core';
-import type { PayGrantPayload } from '@wallet/core';
+import { markGrantUsed, verifyPayGrant } from '@autoro/core';
+import type { PayGrantPayload } from '@autoro/core';
 import { signPayGrant } from '../../helpers/fakes.js';
 
-const KEY = 'shared-secret-between-shopping-and-wallet';
+const KEY = 'shared-secret-between-shopping-and-browser';
 const SID = 'sess-abc';
 const NOW = 1_800_000_000_000; // ms
 
@@ -103,6 +103,62 @@ describe('verifyPayGrant', () => {
       const sig = createHmac('sha256', KEY).update(seg, 'ascii').digest('base64url');
       expect(verifyPayGrant(`pg1.${seg}.${sig}`, KEY, ctx()), bad).toEqual({ ok: false, reason: 'malformed' });
     }
+  });
+
+  describe('철자를 바꾼 토큰 (ABR-045)', () => {
+    const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    /** 같은 서명 바이트로 디코딩되는 다른 철자들 — Node의 base64url 디코더가 전부 받아들인다 */
+    function respellings(token: string): Array<[string, string]> {
+      const [, seg, sig] = token.split('.') as [string, string, string];
+      const last = sig.at(-1) as string;
+      // 32바이트 서명의 43번째 글자는 아래 2비트가 남는다 — 그 비트만 바꾼 글자
+      const trailing = `${sig.slice(0, -1)}${B64URL[B64URL.indexOf(last) ^ 1]}`;
+      return [
+        ['패딩', `pg1.${seg}.${sig}=`],
+        ['남는 비트', `pg1.${seg}.${trailing}`],
+        ['공백', `pg1.${seg}.${sig.slice(0, 10)} ${sig.slice(10)}`],
+        ['줄바꿈', `pg1.${seg}.${sig}\n`],
+      ];
+    }
+
+    it('쓴 grant는 패딩·남는 비트·공백으로 다시 적어도 통과하지 않는다', () => {
+      const token = signPayGrant(payload(), KEY);
+      const c = ctx();
+      expect(verifyPayGrant(token, KEY, c).ok).toBe(true);
+      markGrantUsed(c.used, token);
+      const sig = Buffer.from(token.split('.')[2] as string, 'base64url');
+      for (const [label, variant] of respellings(token)) {
+        // 전제: 같은 서명 바이트다 — 아니면 이 테스트는 bad_signature를 보고 있을 뿐이다
+        expect(Buffer.from(variant.split('.')[2] as string, 'base64url').equals(sig), label).toBe(true);
+        expect(verifyPayGrant(variant, KEY, c), label).toEqual({ ok: false, reason: 'malformed' });
+      }
+      expect(verifyPayGrant(token, KEY, c)).toEqual({ ok: false, reason: 'reused' });
+    });
+
+    it('정규형이 아닌 토큰은 쓰기 전에도 malformed — payload 세그먼트도 마찬가지다', () => {
+      const token = signPayGrant(payload(), KEY);
+      for (const [label, variant] of respellings(token)) {
+        expect(verifyPayGrant(variant, KEY, ctx()), label).toEqual({ ok: false, reason: 'malformed' });
+      }
+      const [, seg, sig] = token.split('.') as [string, string, string];
+      expect(verifyPayGrant(`pg1. ${seg}.${sig}`, KEY, ctx())).toEqual({ ok: false, reason: 'malformed' });
+    });
+
+    it('1회용은 서명 바이트로 기록한다 — 다른 철자로 표시해도 정규형 토큰이 reused가 된다', () => {
+      const token = signPayGrant(payload(), KEY);
+      const c = ctx();
+      markGrantUsed(c.used, (respellings(token)[0] as [string, string])[1]);
+      expect(verifyPayGrant(token, KEY, c)).toEqual({ ok: false, reason: 'reused' });
+    });
+
+    it('정규형 토큰은 한 번 통과하고, 새로 발급한 grant는 그대로 통과한다', () => {
+      const c = ctx();
+      const token = signPayGrant(payload(), KEY);
+      expect(verifyPayGrant(token, KEY, c).ok).toBe(true);
+      markGrantUsed(c.used, token);
+      expect(verifyPayGrant(token, KEY, c)).toEqual({ ok: false, reason: 'reused' });
+      expect(verifyPayGrant(signPayGrant(payload({ txn_id: 'txn-2' }), KEY), KEY, c).ok).toBe(true);
+    });
   });
 
   it('거부된 토큰은 used에 쌓이지 않는다 — 유효해지면 한 번은 쓸 수 있어야 한다', () => {

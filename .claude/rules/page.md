@@ -1,0 +1,21 @@
+---
+paths:
+  - "backend/app/src/snapshot.ts"
+  - "backend/app/src/refs.ts"
+  - "backend/app/src/target.ts"
+  - "backend/app/src/frames.ts"
+  - "backend/core/src/image.ts"
+  - "backend/api/src/handlers/**"
+  - "backend/test/integration/snapshot.test.ts"
+  - "backend/test/integration/page-tree-nav.test.ts"
+  - "backend/test/unit/core/image.test.ts"
+---
+# The page tree, the picture and page actions
+- `fill_field` clears the field and types real CDP keystrokes, never Playwright's `fill()` — forms that hang on `keyup` never see a set value (FWL-075)
+- The tree shows `[disabled]`, `[readonly]` and `[checked]` as booleans, never values (FWL-075, rule 1)
+- The default page tree drops only decoration and repetition, `raw: true` is the one dial, and refs are identical in both modes — an agent cannot ask for what it cannot see is missing (FWL-044, FWL-059)
+- The tree is cut at 30,000 characters on a line boundary, and the last line names the ref `after` resumes from — no line disappears silently (FWL-076)
+- Only a `ref` slice descends into a collapsed click target; the default tree does not (FWL-077)
+- A text line alone in its element carries that element's ref, numbered after every element ref so element refs never shift; text under `display: none` is not collected (ABR-035)
+- `page_image` is scaled to a 1024px long edge with a box filter, and that is not a parameter (FWL-066)
+- `scroll_to_element` takes a ref, never a pixel offset — modals and side panels scroll on their own (FWL-061)

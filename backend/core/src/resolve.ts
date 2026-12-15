@@ -24,7 +24,7 @@ export class KeyNotFoundError extends Error {
   }
 }
 
-/** 잠긴 금고는 VaultLockedError, 없는 키는 KeyNotFoundError를 던진다 */
+/** 없는 키는 KeyNotFoundError를 던진다 */
 export function resolve(template: string, vault: Vault): Resolved {
   const keys: string[] = [];
   const value = template.replace(PLACEHOLDER, (_m, key: string) => {

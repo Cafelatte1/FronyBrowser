@@ -7,8 +7,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PNG } from 'pngjs';
 import { describe, expect, it } from 'vitest';
-import { SPRITE_KEYPAD_GLYPHS, KeypadUnresolvedError, cropGlyph, decodePng, resolveKeypadSprite } from '@wallet/core';
-import type { SpriteCell } from '@wallet/core';
+import { SPRITE_KEYPAD_GLYPHS, KeypadUnresolvedError, cropGlyph, decodePng, findSpriteDigits, resolveKeypadSprite } from '@autoro/core';
+import type { SpriteCell } from '@autoro/core';
 
 const fixture = (name: string) => readFileSync(resolve(__dirname, '../../fixtures', name));
 const SPRITE_1 = fixture('sprite-keypad-1.png');
@@ -69,5 +69,22 @@ describe('resolveKeypadSprite — fail-closed', () => {
     const blank = [...GRID.slice(0, 9), { x: 50, y: 52, w: 25, h: 26 }]; // 셋째 줄 셋째 칸은 비어 있다
     expect(() => resolveKeypadSprite(SPRITE_2, blank)).toThrow(/no_match/);
     expect(() => resolveKeypadSprite(Buffer.from('nope'), GRID)).toThrow(/bad_png/);
+  });
+});
+
+describe('findSpriteDigits — 셀렉터 없이 모은 셀 (ABR-032)', () => {
+  // 셋째 줄 빈 자리 둘과 글리프 반쪽짜리 셀 — 서버가 프레임의 스프라이트를 전부 모으면 섞여 들어오는 것들
+  const BLANK: SpriteCell[] = [{ x: 50, y: 52, w: 25, h: 26 }, { x: 75, y: 52, w: 25, h: 26 }];
+  const HALF: SpriteCell = { x: 0, y: 0, w: 12, h: 26 };
+
+  it('숫자 글리프와 정확히 같은 셀만 숫자로 읽는다 — 빈 칸·다른 그림은 누를 대상이 아니다', () => {
+    const read = findSpriteDigits(SPRITE_2, [HALF, ...BLANK, ...GRID]);
+    // sprite-2: 7 3 0 8 / 4 9 6 2 / 5 1 — GRID는 셀 인덱스 3부터
+    expect([...'0123456789'].map((d) => read.get(d))).toEqual([5, 12, 10, 4, 7, 11, 9, 3, 6, 8]);
+  });
+
+  it('숫자가 하나라도 빠지면 no_match, 같은 숫자가 두 셀이면 duplicate', () => {
+    expect(() => findSpriteDigits(SPRITE_2, GRID.slice(0, 9))).toThrow(/no_match/);
+    expect(() => findSpriteDigits(SPRITE_2, [...GRID, GRID[0] as SpriteCell])).toThrow(/duplicate/);
   });
 });

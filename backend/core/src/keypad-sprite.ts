@@ -92,3 +92,27 @@ export function resolveKeypadSprite(spriteBytes: Uint8Array, cells: ReadonlyArra
   }
   return out;
 }
+
+/**
+ * 셀렉터 없이 찾은 셀들에서 숫자 키를 고른다 (ABR-032). 서버가 프레임의 배경 스프라이트를 전부 모으므로
+ * 빈 칸·지우기 같은 다른 그림이 섞인다 — 숫자 글리프와 정확히 같은 셀만 숫자로 읽고 나머지는 누를 대상이 아니다.
+ * 숫자 하나하나가 정확히 한 셀이어야 하고(0–9 전부), 한 셀이 두 숫자와 맞거나 한 숫자가 두 셀이면 판독 없음.
+ * 결과: 숫자 → 셀 인덱스
+ */
+export function findSpriteDigits(spriteBytes: Uint8Array, cells: ReadonlyArray<SpriteCell>, glyphs: GlyphSet = SPRITE_KEYPAD_GLYPHS): Map<string, number> {
+  const digits = Object.keys(glyphs);
+  const png = decodePng(spriteBytes);
+  const found = new Map<string, number>();
+  cells.forEach((cell, i) => {
+    const g = cropGlyph(png, cell);
+    if (g === null) return;
+    const hits = digits.filter((d) => sameGlyph(glyphs[d] as Glyph, g));
+    if (hits.length > 1) throw new KeypadUnresolvedError('ambiguous');
+    const d = hits[0];
+    if (d === undefined) return;
+    if (found.has(d)) throw new KeypadUnresolvedError('duplicate');
+    found.set(d, i);
+  });
+  if (found.size !== digits.length) throw new KeypadUnresolvedError('no_match');
+  return found;
+}

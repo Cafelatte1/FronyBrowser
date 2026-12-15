@@ -16,8 +16,8 @@
  * `after`로 어디서부터 이어보는지를 남긴다. 줄이 조용히 사라지지는 않는다.
  */
 
-import type { Ref, SafeSnapshot, SnapshotBody, SnapshotOptions } from '@wallet/core';
-import { parseRef } from '@wallet/core';
+import type { Ref, SafeSnapshot, SnapshotBody, SnapshotOptions } from '@autoro/core';
+import { parseRef } from '@autoro/core';
 import type { ElementHandle, Frame, Page } from 'patchright';
 import type { RefTable } from './refs.js';
 
@@ -215,6 +215,9 @@ const COLLECT = `
   // root가 있으면 그 아래만 걷는다 (슬라이스).
   const SKIP_TEXT = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'SCRIPT', 'STYLE', 'NOSCRIPT']);
   const texts = [];
+  // 글자 줄의 클릭 대상 (ABR-035) — 글자만 품은 요소일 때만. 다른 요소와 섞여 있으면 그 요소의 가운데가
+  // 이 글자가 아닐 수 있다. texts와 같은 순서, 없으면 null
+  const textEls = [];
   const walker = document.createTreeWalker(root ?? document.body ?? document.documentElement, NodeFilter.SHOW_TEXT);
   while (walker.nextNode() && texts.length < 120) {
     const node = walker.currentNode;
@@ -225,12 +228,14 @@ const COLLECT = `
       if (SKIP_TEXT.has(el.tagName) || el.isContentEditable || named.has(el)) { skip = true; break; }
     }
     if (skip) continue;
-    const s = getComputedStyle(p);
-    if (s.display === 'none' || s.visibility === 'hidden') continue;
+    // 조상의 display:none까지 본다 — 부모 스타일만 보면 숨은 모바일 배치의 글자가 한 번 더 나왔다 (ABR-035)
+    if (!p.checkVisibility({ visibilityProperty: true })) continue;
     const text = node.textContent.replace(/\\s+/g, ' ').trim();
-    if (text.length >= 2) texts.push({ t: text.slice(0, 120), footer: !!p.closest('footer,[role="contentinfo"],#footer,.footer') });
+    if (text.length < 2) continue;
+    texts.push({ t: text.slice(0, 120), footer: !!p.closest('footer,[role="contentinfo"],#footer,.footer') });
+    textEls.push(textLeaf(p) ? p : null);
   }
-  return { els: out, meta, texts };
+  return { els: out, meta, texts, textEls };
 })
 `;
 
@@ -273,7 +278,15 @@ type ElLine = {
 /** 출력 한 줄. 문자열로 만들기 전 단계 — lean 규칙이 여기서 고른다 */
 type Line =
   | ElLine
-  | { readonly kind: 'text'; readonly depth: number; readonly text: string; readonly footer: boolean }
+  | {
+      readonly kind: 'text';
+      readonly depth: number;
+      readonly text: string;
+      readonly footer: boolean;
+      /** 글자만 품은 요소 (ABR-035). ref는 요소 ref를 다 낸 뒤 buildSnapshot이 붙인다 */
+      readonly handle: ElementHandle | null;
+      readonly ref: Ref | null;
+    }
   | { readonly kind: 'iframe'; readonly depth: number; readonly label: string; readonly origin: string };
 
 /**
@@ -302,8 +315,13 @@ async function renderFrame(frame: Frame, refs: RefTable, depth: number, lines: L
   const handles = [...props.values()]
     .map((h) => h.asElement())
     .filter((h): h is ElementHandle => h !== null);
+  const textElsHandle = await collected.getProperty('textEls');
+  const textProps = await textElsHandle.getProperties();
+  const textHandles = texts.map((_, i) => textProps.get(String(i))?.asElement() ?? null);
+  for (const h of textProps.values()) if (h.asElement() === null) await h.dispose();
   await collected.dispose();
   await elsHandle.dispose();
+  await textElsHandle.dispose();
 
   for (let i = 0; i < handles.length; i++) {
     const m = meta[i];
@@ -315,7 +333,7 @@ async function renderFrame(frame: Frame, refs: RefTable, depth: number, lines: L
     lines.push({ kind: 'el', depth, role: m.role, name: m.name, checked: m.checked, disabled: m.disabled, readonly: m.readonly, href: m.href, ref, footer: m.footer, inAction: m.inAction });
   }
 
-  for (const { t, footer } of texts) lines.push({ kind: 'text', depth, text: t, footer });
+  texts.forEach(({ t, footer }, i) => lines.push({ kind: 'text', depth, text: t, footer, handle: textHandles[i] ?? null, ref: null }));
 
   for (const child of frame.childFrames()) {
     let label = '';
@@ -374,7 +392,7 @@ function formatLines(lines: ReadonlyArray<Line>, fold: boolean): string[] {
     const l = lines[i] as Line;
     const pad = '  '.repeat(l.depth);
     if (l.kind === 'text') {
-      out.push(`${pad}- text "${l.text}"`);
+      out.push(`${pad}- text "${l.text}"${l.ref === null ? '' : ` [ref=${l.ref}]`}`);
       continue;
     }
     if (l.kind === 'iframe') {
@@ -447,7 +465,7 @@ function startAfter(lines: ReadonlyArray<Line>, after: Ref | undefined): number 
   if (after === undefined) return 0;
   const parsed = parseRef(after);
   if (parsed === null) return 0;
-  return lines.findIndex((l) => l.kind === 'el' && parseRef(l.ref)?.index === parsed.index) + 1;
+  return lines.findIndex((l) => l.kind !== 'iframe' && l.ref !== null && parseRef(l.ref)?.index === parsed.index) + 1;
 }
 
 /**
@@ -465,8 +483,11 @@ export async function buildSnapshot(
   const lines: Line[] = [];
   const scope: Scope = { root: opts.root?.handle ?? null, rootFrame, interactiveOnly: opts.filter === 'interactive' };
   await renderFrame(page.mainFrame(), refs, 0, lines, scope, true);
+  // 글자 줄의 ref는 모든 프레임의 요소 ref 뒤에 붙인다 (ABR-035) — interactive는 글자를 모으지 않으므로,
+  // 중간에 끼우면 뒤쪽 프레임의 요소 번호가 모드마다 달라진다
+  const numbered = lines.map((l) => (l.kind === 'text' && l.handle !== null ? { ...l, ref: refs.put({ handle: l.handle, role: 'text', name: l.text }) } : l));
   const raw = opts.raw === true;
-  const chosen = raw ? lines : leanLines(lines);
+  const chosen = raw ? numbered : leanLines(numbered);
   const tree = fitBudget(formatLines(chosen.slice(startAfter(chosen, opts.after)), !raw));
   return serialize({ gen, pages, url: page.url(), tree });
 }

@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { variants } from '@wallet/core';
+import { variants } from '@autoro/core';
 
 describe('variants: card', () => {
   const v = variants('1111222233334444', 'card');

@@ -1,5 +1,5 @@
 {
-  "name": "@wallet/api",
+  "name": "@autoro/api",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -9,8 +9,8 @@
   "types": "./src/index.ts",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "@wallet/app": "*",
-    "@wallet/core": "*",
+    "@autoro/app": "*",
+    "@autoro/core": "*",
     "zod": "^4.5.4"
   },
   "scripts": {
