@@ -102,7 +102,7 @@ async function route(deps: HttpDeps, req: IncomingMessage, res: ServerResponse):
   }
   const customerId = req.headers['x-customer-id'];
   if (!sameSecret(req.headers['x-gateway-secret'], deps.gatewaySecret) || typeof customerId !== 'string' || !UUID.test(customerId)) {
-    json(res, 401, { ok: false, error: { code: 'unauthorized', message: 'FronyBrowser is reached through the Frony gateway (api.frony.app/mcp/autoro/browser) with an account key', retriable: false } });
+    json(res, 401, { ok: false, error: { code: 'unauthorized', message: 'FronyBrowser is reached through the Frony gateway (api.frony.app/mcp/frony/browser) with an account key', retriable: false } });
     return;
   }
   // 계정 id는 소문자로 고정한다 — 같은 계정이 대소문자만 다르게 와도 세션·저장 로그인 폴더가 갈라지지 않게
