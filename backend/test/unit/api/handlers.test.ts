@@ -873,6 +873,8 @@ describe('vault_list', () => {
     expect(r.keys.find((k) => k.name === 'other.login.password')?.site).toBe('https://other.com');
     for (const k of r.keys) expect(Object.keys(k).sort()).toEqual(['grant', 'name', 'site', 'type']);
     expect(JSON.stringify(r)).not.toContain('1234567812345678');
+    // grant: false를 '허용 안 됨'으로 읽고 로그인을 건너뛴 에이전트가 있었다 — 답이 직접 말한다 (ABR-048)
+    expect(r.next).toContain('grant is not a permission');
   });
 
   it('금고는 호출 계정의 것만 보인다 — 금고가 없는 계정은 vaultOpen false, 키 없음 (ABR-019)', async () => {
@@ -881,7 +883,7 @@ describe('vault_list', () => {
     if (!mine.ok) throw new Error('vault_list failed');
     expect(mine.vaultOpen).toBe(true);
     const other = await handlers.vault_list({ client: 'other-account' });
-    expect(other).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [] });
+    expect(other).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [], next: expect.stringContaining('No vault is open') });
   });
 });
 

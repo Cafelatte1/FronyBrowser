@@ -163,7 +163,7 @@ describe('MCP 입구', () => {
 
   it('다른 계정은 이 계정의 금고를 보지 못하고, 금고 키 fill은 vault_not_open이다 (ABR-019)', async () => {
     const s = await connect('other-account');
-    expect(await s.call('vault_list')).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [] });
+    expect(await s.call('vault_list')).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [], next: expect.stringContaining('No vault is open') });
     const begun = await s.call<{ ok: boolean; sessionId: string }>('session_begin', { agent: AGENT, origin: 'https://shop.com' });
     expect(begun.ok).toBe(true);
     const filled = await s.call<{ ok: boolean; error: { code: string } }>('fill_field', { sessionId: begun.sessionId, ref: '1:e1', value: '{{vault:profile.personal.phone}}' });

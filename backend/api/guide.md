@@ -43,6 +43,7 @@ FronyBrowser is a Google Chrome browser that runs on a server, with an isolated 
 
 ## Payments
 
+- `grant` is not a permission. Every key `vault_list` shows can be filled while the vault is open; `grant: false` — login IDs, passwords, personal details — needs nothing more, so sign in with them.
 - A key that `vault_list` shows with `grant: true` — every `<platform>.pay.pin`, and any other key the user marked, such as a card password — usually completes a payment. It is filled only with `grant`: a pay grant token from the service that approved the purchase, valid five minutes, single use, bound to this session. The calling service's guide says when it issues one.
 - A secure keypad (a payment PIN): `fill_field` with `keypad: true`, the PIN's key as the whole value, and `ref` pointing at any element of the keypad — one of its keys, or its heading. Keys drawn as images show in `page_tree` as unnamed links or buttons folded into one "×N" line: that line is the keypad. A keypad that opens after the pay button may need a second `page_tree` before it shows. The server finds the digit keys itself and presses them in order; never click digit keys yourself. `keypad_unresolved` means it could not read this keypad and pressed nothing: stop and tell the user.
 - The object forms of `keypad` are only for a keypad that answered `keypad_unresolved` to `true` and whose selectors the calling service's guide gives for that site.

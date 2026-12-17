@@ -75,7 +75,7 @@ describe('HTTP 서버 프로세스', () => {
     expect(tools).toEqual(expect.arrayContaining(['session_begin', 'session_end', 'stored_login_clear', 'vault_list']));
     expect(s.client.getServerVersion()?.version).toBe(JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version);
     // AUTORO_VAULT_ACCOUNT가 없으니 어느 계정의 금고도 열려 있지 않다 — 런처 환경의 AUTORO_<플랫폼>_PW는 금고가 아니다
-    expect(await s.call('vault_list')).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [] });
+    expect(await s.call('vault_list')).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [], next: expect.stringContaining('No vault is open') });
     expect(await s.call('stored_login_clear', { origin: 'https://shop.example' })).toEqual({ ok: true, cleared: false });
     await s.close();
   });
