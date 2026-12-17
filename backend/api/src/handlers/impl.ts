@@ -108,6 +108,12 @@ function onSite(site: string | null, origin: string): boolean {
   }
 }
 
+/** vault_list의 next — grant는 허용 표시가 아니라 pay grant가 필요한 키의 표시다 (ABR-048) */
+const VAULT_OPEN_NEXT =
+  'Every key listed can be filled now: put "{{vault:key}}" in the value of fill_field, on the site of the key. grant is not a permission: grant: false (login IDs, passwords, personal details) needs nothing more, so sign in with them; grant: true needs the pay grant token from the service that approved the purchase.';
+const VAULT_CLOSED_NEXT =
+  'No vault is open for your account, so saved logins and payment values cannot be filled here: tell the user in plain words and stop before the sign-in or payment step.';
+
 export function createHandlers(deps: HandlerDeps) {
   const { vaults, sessions, targets, audit } = deps;
   if (!targets.has('browser')) throw new Error('no ActionTarget registered for kind "browser"');
@@ -656,6 +662,7 @@ export function createHandlers(deps: HandlerDeps) {
       return {
         ok: true,
         vaultOpen: vault !== undefined,
+        next: vault !== undefined ? VAULT_OPEN_NEXT : VAULT_CLOSED_NEXT,
         // Test Mode는 금고 키만 덮는다 — 금고가 없는 계정에는 상관없는 운영 설정이다
         testMode: vault !== undefined && deps.testMode?.get() === true,
         keys: (vault?.list() ?? []).map(({ name, type, grant, site }) => ({ name, type, grant, site })),

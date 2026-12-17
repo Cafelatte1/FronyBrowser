@@ -59,10 +59,10 @@ describe('운영자 금고 (서버 프로세스)', () => {
 
   it('금고 계정의 MCP에만 열린다 — 다른 계정은 vaultOpen false', async () => {
     const mine = await connectHttp(server.baseUrl, gateway(ACCOUNT));
-    expect(await mine.call('vault_list')).toEqual({ ok: true, vaultOpen: true, testMode: false, keys: [{ name: 'coupang.login.password', type: 'text', grant: false, site: SITE }] });
+    expect(await mine.call('vault_list')).toEqual({ ok: true, vaultOpen: true, testMode: false, keys: [{ name: 'coupang.login.password', type: 'text', grant: false, site: SITE }], next: expect.stringContaining('grant is not a permission') });
     await mine.close();
     const other = await connectHttp(server.baseUrl, gateway(OTHER));
-    expect(await other.call('vault_list')).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [] });
+    expect(await other.call('vault_list')).toEqual({ ok: true, vaultOpen: false, testMode: false, keys: [], next: expect.stringContaining('No vault is open') });
     await other.close();
   });
 
