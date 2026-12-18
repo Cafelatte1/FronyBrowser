@@ -36,9 +36,24 @@ jobs:
 
       - run: npm run typecheck
 
-      # prepack builds the bundle; with no token, npm publishes through the trusted publisher
+      # Install the packed tarball as a user would and start it over stdio: a publish cannot be taken back
+      - name: Smoke the tarball
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/smoke"
+          (cd "$RUNNER_TEMP/smoke" && npm init -y >/dev/null && npm install "$RUNNER_TEMP"/fronybrowser-*.tgz --no-audit --no-fund)
+          node scripts/smoke-npm.mjs "$RUNNER_TEMP/smoke/node_modules/fronybrowser/backend/api/dist/npm/fronybrowser.js"
+
+      # prepack builds the bundle; with no token, npm publishes through the trusted publisher. A version already
+      # on npm (the first one, published by hand) is skipped so the Registry and release steps still run
       - name: Publish to npm
-        run: npm publish --access public
+        run: |
+          VERSION=$(jq -r .version package.json)
+          if npm view "fronybrowser@$VERSION" version >/dev/null 2>&1; then
+            echo "fronybrowser@$VERSION is already on npm"
+          else
+            npm publish --access public
+          fi
 
       - name: Install mcp-publisher
         run: |

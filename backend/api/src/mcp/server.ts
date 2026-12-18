@@ -28,7 +28,7 @@ import { z } from 'zod';
 import { scrub } from '../egress.js';
 import { egressContext } from '../egress-context.js';
 import type { Caller, Handlers } from '../handlers/impl.js';
-import { LOCAL_DESCRIPTIONS, LOCAL_INSTRUCTIONS, readLocalGuide } from './local.js';
+import { LOCAL_DESCRIPTIONS, LOCAL_INSTRUCTIONS, localResult, readLocalGuide } from './local.js';
 
 export type McpDeps = {
   readonly handlers: Handlers;
@@ -58,7 +58,7 @@ export function buildMcpServer(deps: McpDeps, caller: Caller): McpServer {
   const server = new McpServer({ name: 'FronyBrowser', version: deps.version }, { instructions: local ? LOCAL_INSTRUCTIONS : INSTRUCTIONS });
 
   function out<T>(handler: string, result: Result<T>, url: string | null = null) {
-    const scrubbed = scrub(result, egressContext(deps.vaults.of(caller.client), deps.audit, handler, url));
+    const scrubbed = scrub(local ? localResult(result) : result, egressContext(deps.vaults.of(caller.client), deps.audit, handler, url));
     return {
       content: [{ type: 'text' as const, text: JSON.stringify(scrubbed) }],
       isError: !(scrubbed as { ok: boolean }).ok,

@@ -3,9 +3,9 @@
  * 도구 목록(vault_unlock·vault_handoff 미노출), egress 스크럽까지 확인한다. 실제 HTTP 서버 프로세스는 http.test.ts가 본다.
  */
 
-import { createMemoryAudit, createSessionStore, createVaultStore } from '@autoro/core';
+import { createMemoryAudit, createSessionStore, createVaultStore, fail } from '@autoro/core';
 import { describe, expect, it } from 'vitest';
-import { GUIDE, INSTRUCTIONS, buildMcpServer, createHandlers } from '@autoro/api';
+import { GUIDE, INSTRUCTIONS, buildMcpServer, createHandlers, localResult } from '@autoro/api';
 import { fakeTarget, fakeVaults } from '../helpers/fakes.js';
 import { connectInMemory } from '../helpers/mcp-client.js';
 
@@ -221,6 +221,20 @@ describe('MCP 입구 — 로컬 모드', () => {
     for (const t of local) expect(t).not.toMatch(/vault|grant|keypad|on the server|testMode|dryRun/i);
     for (const t of local) expect(t).not.toMatch(/[가-힣]|FronyShopping|AutoroBrowser|Coupang|Kurly/);
     await s.close();
+  });
+
+  it('서버를 말하는 오류의 next는 로컬의 문장으로 바뀐다', async () => {
+    const s = await connectLocal();
+    const begun = await s.call<{ ok: boolean; sessionId: string }>('session_begin', { agent: 'local-agent', origin: 'https://shop.com' });
+    const filled = await s.call<{ ok: boolean; error: { code: string; next: string } }>('fill_field', { sessionId: begun.sessionId, ref: '1:e1', value: '{{vault:profile.personal.phone}}' });
+    expect(filled.error.code).toBe('vault_not_open');
+    expect(filled.error.next).toContain('Chrome window');
+    await s.call('session_end', { sessionId: begun.sessionId });
+    await s.close();
+    const down = localResult(fail('browser_unavailable', 'browser unavailable'));
+    expect(!down.ok && down.error.next).toMatch(/not installed on this computer/);
+    expect(!down.ok && down.error.next).not.toMatch(/server/);
+    expect(localResult(fail('stale_ref', 'x'))).toEqual(fail('stale_ref', 'x'));
   });
 
   it('서버 모드의 문자열은 그대로다', async () => {
