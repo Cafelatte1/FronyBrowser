@@ -3,9 +3,9 @@
  * 도구 목록(vault_unlock·vault_handoff 미노출), egress 스크럽까지 확인한다. 실제 HTTP 서버 프로세스는 http.test.ts가 본다.
  */
 
-import { createMemoryAudit, createSessionStore } from '@autoro/core';
+import { createMemoryAudit, createSessionStore, createVaultStore } from '@autoro/core';
 import { describe, expect, it } from 'vitest';
-import { buildMcpServer, createHandlers } from '@autoro/api';
+import { GUIDE, INSTRUCTIONS, buildMcpServer, createHandlers } from '@autoro/api';
 import { fakeTarget, fakeVaults } from '../helpers/fakes.js';
 import { connectInMemory } from '../helpers/mcp-client.js';
 
@@ -186,5 +186,54 @@ describe('MCP 입구', () => {
     expect(status).toMatchObject({ ok: true, url: 'https://shop.com', pages: [{ index: 0, current: true }], snapshotGen: 1 });
     await s.call('session_end', { sessionId: begun.sessionId });
     await s.close();
+  });
+});
+
+/** npm 로컬 모드 (ABR-049) — 같은 핸들러, 다른 안내. 금고가 없으니 vault_list와 fill_field의 금고 인자가 보이지 않는다 */
+describe('MCP 입구 — 로컬 모드', () => {
+  const connectLocal = () => connectInMemory(buildMcpServer({ handlers, vaults: createVaultStore(), audit, version: '0.0.0-test', local: true }, { client: 'local' }));
+
+  it('vault_list가 없고, fill_field는 평문만 받는다', async () => {
+    const s = await connectLocal();
+    const { tools } = await s.client.listTools();
+    const names = tools.map((t) => t.name);
+    expect(names).not.toContain('vault_list');
+    expect(names).toEqual(expect.arrayContaining(['help', 'session_begin', 'open_url', 'page_tree', 'click_element', 'fill_field', 'stored_login_clear']));
+    const fill = tools.find((t) => t.name === 'fill_field');
+    expect(Object.keys((fill?.inputSchema as { properties: object }).properties).sort()).toEqual(['ref', 'sessionId', 'value']);
+    await s.close();
+  });
+
+  it('안내는 서버 모드와 같은 한도를 지키고, 금고·서버·grant를 말하지 않는다', async () => {
+    const s = await connectLocal();
+    const { tools } = await s.client.listTools();
+    const instructions = s.client.getInstructions() ?? '';
+    expect(instructions.length).toBeLessThanOrEqual(512);
+    expect(instructions).toContain('Call help first');
+    const guide = await s.text('help');
+    // 공유 절은 guide.md에서 그대로 끼워 넣는다
+    expect(guide).not.toContain('<!-- shared');
+    expect(guide).toContain('## Reading the page');
+    for (const t of tools) if (t.name !== 'help') expect(guide, t.name).toContain(`\`${t.name}\``);
+    for (const t of tools) expect(Buffer.byteLength(t.description ?? ''), t.name).toBeLessThanOrEqual(2048);
+    for (const t of tools) if (t.name !== 'help') expect(t.description ?? '', t.name).toMatch(/^Use it /);
+    const local = [instructions, guide.replace(/## Reading the page[\s\S]*?\n## /, '## '), ...['session_begin', 'fill_field', 'click_element'].map((n) => tools.find((t) => t.name === n)?.description ?? '')];
+    for (const t of local) expect(t).not.toMatch(/vault|grant|keypad|on the server|testMode|dryRun/i);
+    for (const t of local) expect(t).not.toMatch(/[가-힣]|FronyShopping|AutoroBrowser|Coupang|Kurly/);
+    await s.close();
+  });
+
+  it('서버 모드의 문자열은 그대로다', async () => {
+    const server = await connect();
+    const local = await connectLocal();
+    const [a, b] = [(await server.client.listTools()).tools, (await local.client.listTools()).tools];
+    for (const t of b) {
+      if (['session_begin', 'fill_field', 'click_element'].includes(t.name)) continue;
+      expect(t.description, t.name).toBe(a.find((x) => x.name === t.name)?.description);
+    }
+    expect(server.client.getInstructions()).toBe(INSTRUCTIONS);
+    expect(await server.text('help')).toBe(GUIDE);
+    await server.close();
+    await local.close();
   });
 });

@@ -130,6 +130,10 @@ the restart; stored logins survive it, and so does an open vault, through `vault
 reads and deletes; the vault still locks when it would have. Any other restart — a crash, a reboot — leaves the vault
 locked.
 
+The release commit bumps the version in `package.json`, `package-lock.json` and both places in `server.json`: the same
+tag publishes the npm package (the local mode) and its MCP Registry listing through `.github/workflows/publish.yml`,
+which stops when the four disagree.
+
 ## 8. The operator's vault
 
 Open `http://<tailnet IP>:9441/vault` from any tailnet device — the WS channel's port and firewall rule, so nothing

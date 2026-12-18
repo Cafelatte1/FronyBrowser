@@ -4,7 +4,7 @@
 
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { defaultDataDir } from '@autoro/core';
+import { defaultDataDir, localDataDir } from '@autoro/core';
 
 describe('defaultDataDir', () => {
   it('AUTORO_DATA_DIR이 있으면 그것이 이긴다', () => {
@@ -26,5 +26,26 @@ describe('defaultDataDir', () => {
 
   it('아무것도 알 수 없으면 ./data', () => {
     expect(defaultDataDir({}, 'linux')).toBe(join(process.cwd(), 'data'));
+  });
+});
+
+describe('localDataDir (ABR-049)', () => {
+  it('FRONYBROWSER_DATA_DIR이 이기고, 서버의 AUTORO_DATA_DIR은 보지 않는다', () => {
+    expect(localDataDir({ FRONYBROWSER_DATA_DIR: '/d', AUTORO_DATA_DIR: '/srv/autoro' }, 'linux')).toBe('/d');
+    expect(localDataDir({ AUTORO_DATA_DIR: '/srv/autoro', HOME: '/home/u' }, 'linux')).toBe(join('/home/u', '.local', 'share', 'fronybrowser'));
+  });
+
+  it('Windows는 %LOCALAPPDATA%\\fronybrowser — 서버의 Frony\\AutoroBrowser와 다른 폴더다', () => {
+    const local = 'C:\\Users\\u\\AppData\\Local';
+    expect(localDataDir({ LOCALAPPDATA: local }, 'win32')).toBe(join(local, 'fronybrowser'));
+    expect(localDataDir({ LOCALAPPDATA: local }, 'win32')).not.toBe(defaultDataDir({ LOCALAPPDATA: local }, 'win32'));
+  });
+
+  it('macOS는 ~/Library/Application Support/fronybrowser', () => {
+    expect(localDataDir({ HOME: '/Users/u' }, 'darwin')).toBe(join('/Users/u', 'Library', 'Application Support', 'fronybrowser'));
+  });
+
+  it('Linux는 $XDG_DATA_HOME/fronybrowser', () => {
+    expect(localDataDir({ XDG_DATA_HOME: '/x/data', HOME: '/home/u' }, 'linux')).toBe(join('/x/data', 'fronybrowser'));
   });
 });

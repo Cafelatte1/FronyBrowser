@@ -28,6 +28,7 @@ import { z } from 'zod';
 import { scrub } from '../egress.js';
 import { egressContext } from '../egress-context.js';
 import type { Caller, Handlers } from '../handlers/impl.js';
+import { LOCAL_DESCRIPTIONS, LOCAL_INSTRUCTIONS, readLocalGuide } from './local.js';
 
 export type McpDeps = {
   readonly handlers: Handlers;
@@ -35,6 +36,8 @@ export type McpDeps = {
   readonly audit: Audit;
   /** initialize 응답에 실리는 버전 — 저장소 package.json의 값이다 */
   readonly version: string;
+  /** npm 로컬 모드 (ABR-049): 사용자의 화면에 뜨는 Chrome, 금고·grant 없음. 안내와 세 툴의 설명이 바뀌고 vault_list가 빠진다 */
+  readonly local?: boolean;
 };
 
 export const INSTRUCTIONS =
@@ -43,11 +46,16 @@ export const INSTRUCTIONS =
 /** help가 돌려주는 전체 안내 (ABR-039). src와 dist 모두 backend/api/ 아래 두 단계라 같은 상대 경로다 */
 export const GUIDE: string = readFileSync(new URL('../../guide.md', import.meta.url), 'utf8');
 
+/** 로컬 모드의 help 본문 — 처음 쓰일 때 한 번 만든다. 서버 모드는 guide-local.md를 읽지 않는다 */
+let localGuide: string | undefined;
+
 const sessionId = z.string().describe('Session id returned by session_begin.');
 const ref = z.string().describe('Element ref from the latest page_tree, e.g. "7:e42". Not a CSS selector; refs expire on the next page_tree.');
 
 export function buildMcpServer(deps: McpDeps, caller: Caller): McpServer {
-  const server = new McpServer({ name: 'FronyBrowser', version: deps.version }, { instructions: INSTRUCTIONS });
+  const local = deps.local === true;
+  const guide = local ? (localGuide ??= readLocalGuide(GUIDE)) : GUIDE;
+  const server = new McpServer({ name: 'FronyBrowser', version: deps.version }, { instructions: local ? LOCAL_INSTRUCTIONS : INSTRUCTIONS });
 
   function out<T>(handler: string, result: Result<T>, url: string | null = null) {
     const scrubbed = scrub(result, egressContext(deps.vaults.of(caller.client), deps.audit, handler, url));
@@ -87,7 +95,7 @@ export function buildMcpServer(deps: McpDeps, caller: Caller): McpServer {
     },
     // 마크다운 하나를 text 블록 하나로 보낸다 — JSON으로 감싸지 않는다. 그래도 egress는 지난다 (규칙 3)
     async () => {
-      const scrubbed = scrub({ ok: true as const, guide: GUIDE }, egressContext(deps.vaults.of(caller.client), deps.audit, 'help', null));
+      const scrubbed = scrub({ ok: true as const, guide }, egressContext(deps.vaults.of(caller.client), deps.audit, 'help', null));
       return { content: [{ type: 'text' as const, text: (scrubbed as { guide: string }).guide }] };
     },
   );
@@ -97,7 +105,9 @@ export function buildMcpServer(deps: McpDeps, caller: Caller): McpServer {
     {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
-        'Use it to open a website, sign in to it or do anything else on it: it opens a browser session bound to one exact origin and returns the sessionId every other tool takes. Call help first if you have not read it in this conversation. The origin is the unit of the session\'s exclusive lease and its stored login; navigate and fill work on the whole site — every host under the origin\'s registrable domain, so a session on https://www.shop.example also reaches https://cart.shop.example and https://login.shop.example — and redirects the page performs itself, e.g. to a payment or login provider, are never restricted. The page is blank until you call open_url. Every session runs in its own Google Chrome window on the server, in a profile that belongs to your account alone. Nobody watches that window and the user cannot take it over: a sign-in uses the vault\'s keys (a one-time code sent by text message or email is asked of the user and filled as plain text), and a step that needs the user\'s own hands on the page cannot be handed over here — stop and tell them. A session expires after 15 minutes without an action unless the server is configured otherwise; every action extends it. Calling session_begin again with the same agent and origin replaces your session with a new one (a new sessionId); if an answer was lost, session_list shows whether the session exists before you begin again. The response carries storedLogin: true when a stored login context was injected (it may have expired — verify on the page), false when this origin has none yet (with an open vault, go to the login page and use the vault login keys; without one, work without a login); neither is an error. An error\'s next says what to do.',
+        local
+        ? LOCAL_DESCRIPTIONS.session_begin
+        : 'Use it to open a website, sign in to it or do anything else on it: it opens a browser session bound to one exact origin and returns the sessionId every other tool takes. Call help first if you have not read it in this conversation. The origin is the unit of the session\'s exclusive lease and its stored login; navigate and fill work on the whole site — every host under the origin\'s registrable domain, so a session on https://www.shop.example also reaches https://cart.shop.example and https://login.shop.example — and redirects the page performs itself, e.g. to a payment or login provider, are never restricted. The page is blank until you call open_url. Every session runs in its own Google Chrome window on the server, in a profile that belongs to your account alone. Nobody watches that window and the user cannot take it over: a sign-in uses the vault\'s keys (a one-time code sent by text message or email is asked of the user and filled as plain text), and a step that needs the user\'s own hands on the page cannot be handed over here — stop and tell them. A session expires after 15 minutes without an action unless the server is configured otherwise; every action extends it. Calling session_begin again with the same agent and origin replaces your session with a new one (a new sessionId); if an answer was lost, session_list shows whether the session exists before you begin again. The response carries storedLogin: true when a stored login context was injected (it may have expired — verify on the page), false when this origin has none yet (with an open vault, go to the login page and use the vault login keys; without one, work without a login); neither is an error. An error\'s next says what to do.',
       inputSchema: {
         origin: z.string().describe('Exact origin of the target site, e.g. "https://shop.example" — scheme and host only, no path, no wildcard.'),
         agent: z.string().describe('Your name as the owner of this session: a short role name such as "groceries", the same on every call. Several agents of one account may use this browser at the same time, and each holds at most one session.'),
@@ -201,7 +211,17 @@ export function buildMcpServer(deps: McpDeps, caller: Caller): McpServer {
     async ({ sessionId: sid, url }) => out('navigate', await deps.handlers.navigate(caller, sid as SessionId, url), url),
   );
 
-  server.registerTool(
+  // 로컬 모드의 fill_field는 평문만 친다 — 금고 키·grant·키패드가 없으니 그 인자도 보이지 않는다 (ABR-049)
+  if (local) server.registerTool(
+    'fill_field',
+    {
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      description: LOCAL_DESCRIPTIONS.fill_field,
+      inputSchema: { sessionId, ref, value: z.string().describe('Text to type.') },
+    },
+    async ({ sessionId: sid, ref: r, value }) => out('fill', await deps.handlers.fill(caller, sid as SessionId, r as Ref, value)),
+  );
+  else server.registerTool(
     'fill_field',
     {
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
@@ -233,7 +253,7 @@ export function buildMcpServer(deps: McpDeps, caller: Caller): McpServer {
     'click_element',
     {
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-      description: 'Use it to click a button, a link, or a text line that carries a ref, from the latest page_tree. When the click opens a new tab, that tab becomes the current page (session_status lists the open pages); when the page changes, take page_tree again before the next action — older refs answer stale_ref. A native browser dialog the page opens — alert, confirm or prompt — is answered by the server at once, and the response lists it under dialogs with its message and the answer given. By default every dialog is dismissed (Cancel), so a confirm such as "Delete the selected items?" comes back dismissed and the action did not happen: click_element again with acceptDialog: true. Never click the digit keys of a secure keypad — fill_field with keypad: true presses them.',
+      description: local ? LOCAL_DESCRIPTIONS.click_element : 'Use it to click a button, a link, or a text line that carries a ref, from the latest page_tree. When the click opens a new tab, that tab becomes the current page (session_status lists the open pages); when the page changes, take page_tree again before the next action — older refs answer stale_ref. A native browser dialog the page opens — alert, confirm or prompt — is answered by the server at once, and the response lists it under dialogs with its message and the answer given. By default every dialog is dismissed (Cancel), so a confirm such as "Delete the selected items?" comes back dismissed and the action did not happen: click_element again with acceptDialog: true. Never click the digit keys of a secure keypad — fill_field with keypad: true presses them.',
       inputSchema: {
         sessionId,
         ref,
@@ -279,7 +299,8 @@ export function buildMcpServer(deps: McpDeps, caller: Caller): McpServer {
       out('wait', await deps.handlers.wait(caller, sid as SessionId, r as Ref, timeoutMs)),
   );
 
-  server.registerTool(
+  // 로컬 모드에는 금고가 없다 — 열리지 않은 금고를 알리는 툴은 로그인 전에 멈추라고 말하므로 아예 내놓지 않는다 (ABR-049)
+  if (!local) server.registerTool(
     'vault_list',
     {
       annotations: { readOnlyHint: true, openWorldHint: false },

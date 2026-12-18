@@ -1,11 +1,35 @@
 {
   "name": "fronybrowser",
   "version": "1.0.2",
-  "private": true,
+  "description": "MCP server that drives Google Chrome for AI agents: element-tree reads, clicks and typing, with typed values never returned to the model",
+  "mcpName": "io.github.Cafelatte1/fronybrowser",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cafelatte1/FronyBrowser.git"
+  },
+  "homepage": "https://github.com/Cafelatte1/FronyBrowser#readme",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "browser",
+    "chrome",
+    "automation",
+    "ai-agent"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20"
   },
+  "bin": {
+    "fronybrowser": "backend/api/dist/npm/fronybrowser.js"
+  },
+  "files": [
+    "backend/api/dist/npm/",
+    "backend/api/guide.md",
+    "backend/api/guide-local.md"
+  ],
   "workspaces": [
     "backend/core",
     "backend/app",
@@ -22,11 +46,20 @@
     "vault": "tsx backend/cli/src/vault.ts",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
-    "test:live": "cross-env AUTORO_LIVE=1 vitest run --project live"
+    "test:live": "cross-env AUTORO_LIVE=1 vitest run --project live",
+    "build:npm": "node scripts/build-npm.mjs",
+    "prepack": "node scripts/build-npm.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "patchright": "1.63.0",
+    "pngjs": "^7.0.0",
+    "zod": "^4.5.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "cross-env": "^10.1.0",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.13",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
