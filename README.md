@@ -44,6 +44,42 @@ they are as safe as your user account's files.
 
 There is no vault and no payment step: signing in and paying are yours, in the window.
 
+## Self-hosting
+
+From a checkout of this repository, the same tools also run as an always-on server for several people: MCP over
+streamable HTTP at `/mcp` (POST only, stateless), with a Chrome context, stored logins and an optional vault for each
+account. It is built and run on a Windows host with Google Chrome installed, started by a launcher that sets its
+environment; `docs/deploy.md` walks through the whole setup.
+
+```powershell
+npm ci
+npm run -w backend/api start   # with the variables below set by your launcher
+```
+
+**What it needs in front of it.** The server listens only on `127.0.0.1:9440` (`AUTORO_PORT`) and does not
+authenticate callers itself. Put an auth layer or gateway you run in front of it that checks each caller and forwards
+the request with two headers:
+
+- `X-Customer-Id`: the caller's account id, a UUID your layer has verified. Sessions, stored logins and the vault are
+  kept apart by this id, so the server trusts it only alongside the next header.
+- `X-Gateway-Secret`: a secret shared between your layer and this server, equal to `AB_SECRET_KEY`.
+
+The Claude and ChatGPT apps connect from the vendor's servers, so for them that layer also needs a public HTTPS
+address, such as a tunnel to the loopback port. Keep the port itself off the network.
+
+**Environment.**
+
+- `AB_SECRET_KEY` (required): the shared secret above.
+- `AUTORO_STATE_KEY` (required): the key stored logins are encrypted under. Changing it loses every stored login.
+- `AUTORO_DATA_DIR`: stored logins and the audit log; default `%LOCALAPPDATA%\Frony\AutoroBrowser`.
+- `AUTORO_VAULT_ACCOUNT`: the one account whose vault opens, from an encrypted file unlocked on a page of the WS
+  channel's port; without it every `{{vault:key}}` answers `vault_not_open`.
+- `AUTORO_GRANT_KEY`: the key that signs pay grants, for a service of yours that approves payments
+  ([docs/pay-grant.md](docs/pay-grant.md)).
+- `AUTORO_WS_HOST`, `AUTORO_WS_PORT` (default 9441): a Playwright WebSocket channel for your own apps, opened only on
+  a [Tailscale](https://tailscale.com/) tailnet address (100.64.0.0/10) or loopback; the server refuses any other. An app fetches a single-use
+  ticket from `/ws/ticket` through your layer and calls Playwright 1.63's `connect()` with it in `x-autoro-ticket`.
+
 ## Tools (MCP)
 
 - Start here: `help` (the whole guide: tool order, sessions, signing in, every error)
