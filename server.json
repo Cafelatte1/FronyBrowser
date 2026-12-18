@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Cafelatte1/fronybrowser",
+  "title": "FronyBrowser",
+  "description": "Lets AI agents drive Google Chrome on your computer; what they type never comes back to the model",
+  "repository": {
+    "url": "https://github.com/Cafelatte1/FronyBrowser",
+    "source": "github"
+  },
+  "version": "1.0.3",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "fronybrowser",
+      "version": "1.0.3",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "FRONYBROWSER_DATA_DIR",
+          "description": "Where stored logins and the audit log live; default is fronybrowser under LOCALAPPDATA, ~/Library/Application Support or ~/.local/share",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+name: Publish
+
+# A release tag (vX.Y.Z) publishes the local stdio mode to npm (trusted publishing, no token),
+# the listing to the MCP Registry (GitHub OIDC) and the tag's GitHub release. The same tag is
+# the server's release (docs/deploy.md); the server itself is never deployed from here.
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write   # npm trusted publishing + MCP Registry github-oidc
+      contents: write   # the GitHub release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match package.json and server.json
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PACKAGE=$(jq -r .version package.json)
+          SERVER=$(jq -r .version server.json)
+          LISTED=$(jq -r '.packages[0].version' server.json)
+          echo "tag=$TAG package.json=$PACKAGE server.json=$SERVER/$LISTED"
+          [ "$TAG" = "$PACKAGE" ] && [ "$TAG" = "$SERVER" ] && [ "$TAG" = "$LISTED" ]
+
+      # Node 24 ships npm 11, which trusted publishing needs (11.5.1 or later)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci --no-audit --no-fund
+
+      - run: npm run typecheck
+
+      # Install the packed tarball as a user would and start it over stdio: a publish cannot be taken back
+      - name: Smoke the tarball
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/smoke"
+          (cd "$RUNNER_TEMP/smoke" && npm init -y >/dev/null && npm install "$RUNNER_TEMP"/fronybrowser-*.tgz --no-audit --no-fund)
+          node scripts/smoke-npm.mjs "$RUNNER_TEMP/smoke/node_modules/fronybrowser/backend/api/dist/npm/fronybrowser.js"
+
+      # prepack builds the bundle; with no token, npm publishes through the trusted publisher. A version already
+      # on npm (the first one, published by hand) is skipped so the Registry and release steps still run
+      - name: Publish to npm
+        run: |
+          VERSION=$(jq -r .version package.json)
+          if npm view "fronybrowser@$VERSION" version >/dev/null 2>&1; then
+            echo "fronybrowser@$VERSION is already on npm"
+          else
+            npm publish --access public
+          fi
+
+      - name: Install mcp-publisher
+        run: |
+          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+
+      - name: Publish to MCP Registry
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes

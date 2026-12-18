@@ -42,6 +42,8 @@ export type BrowserPoolOptions = {
   readonly idleMs?: number;
   /** 테스트 전용: Google Chrome 대신 번들 Chromium을 headless로 띄운다. 서버(main.ts)는 절대 켜지 않는다 */
   readonly testLaunch?: boolean;
+  /** npm 로컬 모드 (ABR-049): 사용자의 PC이므로 한국 로캘·서울 시간을 덮어씌우지 않고 그 PC의 것을 그대로 쓴다 */
+  readonly local?: boolean;
 };
 
 /**
@@ -59,8 +61,8 @@ export class BrowserUnavailableError extends Error {
 // 한국 사용자 PC처럼 뜨게 하는 것은 에뮬레이션이 아니라 Chrome 프로세스의 환경이다 (2026-09-30 Debian 13 · Chrome 154 실측): Linux Chrome은 --lang을 무시하고, 이 env만으로 navigator.language ko-KR · 시간대 Asia/Seoul · Accept-Language ko-KR,ko;q=0.9,…가 나온다. process.env는 main.ts가 서버 비밀을 이미 지운 뒤다
 const KR_ENV = { TZ: 'Asia/Seoul', LANG: 'ko_KR.UTF-8', LANGUAGE: 'ko' };
 
-/** MCP 세션의 브라우저와 WS 채널의 브라우저가 같은 옵션으로 뜬다 */
-function launchOptions(testLaunch: boolean): LaunchOptions {
+/** MCP 세션의 브라우저와 WS 채널의 브라우저가 같은 옵션으로 뜬다. local이면 로캘·시간대는 그 PC의 것이다 (ABR-049) */
+function launchOptions(testLaunch: boolean, local = false): LaunchOptions {
   // navigator.webdriver: --enable-automation을 빼는 것만으로는 headful 실제 Chrome에서도 true다 (2026-09-04 실측).
   // AutomationControlled를 끄면 headful·headless 모두 false — 봇 매니저가 로그인 페이지에서 가장 먼저 보는 값
   return testLaunch
@@ -72,7 +74,7 @@ function launchOptions(testLaunch: boolean): LaunchOptions {
     : {
       channel: 'chrome',
       headless: false,
-      env: { ...process.env, ...KR_ENV },
+      env: local ? { ...process.env } : { ...process.env, ...KR_ENV },
       ignoreDefaultArgs: ['--enable-automation'],
       // 창 크기도 에뮬레이션이 아니라 기동 인자다. 그냥 두면 945x973로 떠서(2026-09-30 실측) 사이트가 태블릿
       // 배치로 바뀔 수 있다. 창 관리자가 있으면 최대화로 화면을 채우고, 없으면 1280x800으로 뜬다. Chrome은 창을
@@ -138,7 +140,7 @@ export function createBrowserPool(opts: BrowserPoolOptions = {}): BrowserPool {
     cancelIdle();
     if (browser?.isConnected()) return browser;
     try {
-      const b = await chromium.launch(launchOptions(opts.testLaunch === true));
+      const b = await chromium.launch(launchOptions(opts.testLaunch === true, opts.local === true));
       browser = b;
       return b;
     } catch (e) {
