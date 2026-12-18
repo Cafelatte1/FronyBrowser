@@ -1,6 +1,6 @@
 {
   "name": "fronybrowser",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "MCP server that drives Google Chrome for AI agents: element-tree reads, clicks and typing, with typed values never returned to the model",
   "mcpName": "io.github.Cafelatte1/fronybrowser",
   "license": "MIT",
