@@ -157,6 +157,11 @@ h1, h2 { margin: 0; }
 .site-area { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3) var(--s-4); padding: var(--s-6) var(--s-8) var(--s-2); }
 .site-area .site { flex: 0 1 360px; min-width: 240px; }
 .site-area .float label { background: var(--bg); }
+.sign-area { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); padding: var(--s-2) var(--s-8); }
+.sign-choices { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.choice { height: 32px; padding: 0 14px; border-radius: var(--r-pill); font-size: var(--t-caption); background: none; border: 1px solid var(--border-strong); color: var(--text-muted); transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease); }
+.choice:hover { color: var(--text); }
+.choice[aria-checked="true"] { background: var(--accent-subtle); border-color: var(--accent); color: var(--on-accent-subtle); font-weight: 600; }
 
 /* ── 행 ── */
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }

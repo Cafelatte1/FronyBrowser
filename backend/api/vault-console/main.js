@@ -1,16 +1,16 @@
 /**
  * 금고 화면 (ABR-026, ABR-028) — FronyBrowser v0 콘솔(frontend/src/main.ts·schema.ts, v0.38.0)의 레일·그룹·행·대화상자를 이 서버의
- * 금고에 맞춰 옮겼다. 빌드 없이 서버가 그대로 내준다. HTTP API(/vault/status·unlock·set·grant·rm·reset·test-mode)로만 말한다.
+ * 금고에 맞춰 옮겼다. 빌드 없이 서버가 그대로 내준다. HTTP API(/vault/status·unlock·set·grant·rm·reset·test-mode·sign-in)로만 말한다.
  *
  * 그룹은 둘이다. Personal·Card·Passport는 FronyBrowser v0의 스키마 그대로이고 사이트가 없다 — 어느 사이트에서나 넣는다.
  * OAuth는 로그인 제공자(Google·Apple·Kakao·Naver) 넷의 ID·비밀번호이고, 줄마다 그 제공자의 로그인 사이트가 정해져 있다 —
  * 쇼핑몰이 제공자 로그인으로 넘기면 그 화면에서만 넣는다. 제공자 세션은 서버가 따로 저장해 모든 세션에 싣는다 (FWL-070).
  * 플랫폼 그룹은 login.id·login.password·pay.pin 세 줄과 그 값을 입력해도 되는 사이트 하나가 있다. 쿠팡·컬리·교보문고는
- * 처음부터 레일에 있다 — 이름과 사이트는 FronyShopping의 플랫폼 id·origin과 같다.
+ * 처음부터 레일에 있다. 제공자로 로그인하는 플랫폼은 그 제공자를 고르면 ID·비밀번호 줄이 빠진다 (ABR-051) — 이름과 사이트는 FronyShopping의 플랫폼 id·origin과 같다.
  * 어느 그룹에나 키를 더할 수 있고, 키마다 pay grant 체크가 있다.
  * 값은 보내기만 하고 되돌아오지 않는다 — 등록 여부는 키 이름·플래그로만 안다.
  * 서버는 쓰기마다 암호문구를 요구하므로, 이 페이지는 한 번 맞힌 암호문구를 이 탭의 메모리에만 들고 있다 —
- * 저장소(localStorage·sessionStorage)에는 두지 않고, 새로고침하면 사라진다. Reset과 Test Mode는 암호문구를 받지 않는다.
+ * 저장소(localStorage·sessionStorage)에는 두지 않고, 새로고침하면 사라진다. Reset과 Test Mode, 제공자 고르기는 암호문구를 받지 않는다.
  */
 
 const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -73,6 +73,8 @@ const PLATFORM_FIELDS = [
   { field: 'login.password', label: 'Login password', type: 'text', hint: 'New value', secret: true },
   { field: 'pay.pin', label: 'Payment PIN', type: 'text', hint: 'Digits only', pattern: /^\d+$/, secret: true, grant: true },
 ];
+/** 플랫폼이 로그인하는 방법 — null은 자기 ID·비밀번호, 나머지는 OAuth 섹션의 제공자다 (ABR-051) */
+const SIGN_IN_WAYS = [[null, 'ID and password'], ['google', 'Google'], ['apple', 'Apple'], ['kakao', 'Kakao'], ['naver', 'Naver']];
 const PLATFORM_BLURB = 'Values leave this page only as a write. What comes back is a key name and its flags — never the value, not to this page and not to an agent. A key here is typed only on the site below and the rest of its domain — cart., login. and the like.';
 const SECTION_IDS = new Set(SECTIONS.map((s) => s.id));
 /** 섹션이 차지한 그룹 — 섹션 id와 그 키들의 첫 조각. OAuth는 google·apple·kakao·naver를 품으므로 이들은 플랫폼 그룹이 아니다 */
@@ -89,7 +91,7 @@ const MESSAGES = {
 };
 const CHECK_SVG = '<span class="box"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10.4 8.3 13.7 15 7"/></svg></span>';
 
-/** @type {{ account: string, exists: boolean, open: boolean, lockAt: number | null, ttlMs: number, keys: Array<{ name: string, type: string, grant: boolean, site: string | null, label: string }>, testMode: { on: boolean, held: string[] } } | null} */
+/** @type {{ account: string, exists: boolean, open: boolean, lockAt: number | null, ttlMs: number, keys: Array<{ name: string, type: string, grant: boolean, site: string | null, label: string }>, testMode: { on: boolean, held: string[] }, signIn: Array<{ platform: string, provider: string, site: string }> } | null} */
 let status = null;
 let current = SECTIONS[0].id;
 /** 사용자가 만들었지만 아직 키가 없는 플랫폼 그룹 → 사이트 */
@@ -187,8 +189,10 @@ const heldKeys = () => status?.testMode?.held ?? [];
 /** 화면 마스킹 — 스키마가 정한 줄과, password·pin·pw로 끝나는 키 */
 const isSecretKey = (name) => /(password|pin|pw)/.test(name.split('.').at(-1) ?? '');
 
+const signInOf = (group) => (status?.signIn ?? []).find((s) => s.platform === group);
+
 function platformGroups() {
-  const set = new Set([...Object.keys(KNOWN_SITES), ...newGroups.keys(), ...pendingRows.keys()]);
+  const set = new Set([...Object.keys(KNOWN_SITES), ...newGroups.keys(), ...pendingRows.keys(), ...(status?.signIn ?? []).map((s) => s.platform)]);
   for (const k of status?.keys ?? []) set.add(groupOf(k.name));
   for (const g of SECTION_GROUPS) set.delete(g);
   return [...set].sort((a, b) => a.localeCompare(b));
@@ -197,6 +201,7 @@ function platformGroups() {
 function siteOf(group) {
   return siteDraft.get(group)
     ?? (status?.keys ?? []).find((k) => groupOf(k.name) === group && k.site !== null)?.site
+    ?? signInOf(group)?.site
     ?? newGroups.get(group)
     ?? KNOWN_SITES[group]
     ?? '';
@@ -225,7 +230,9 @@ function rowsOf(group) {
   const section = sectionOf(group);
   const fixed = section
     ? section.fields.map((f) => row(f.key, f))
-    : PLATFORM_FIELDS.map((f) => row(`${group}.${f.field}`, f));
+    : PLATFORM_FIELDS.map((f) => row(`${group}.${f.field}`, f))
+      // 제공자로 로그인하면 넣을 ID·비밀번호가 없다 — 이미 저장한 것은 지울 수 있게 남긴다
+      .filter((r) => r.registered || signInOf(group) === undefined || !r.key.startsWith(`${group}.login.`));
   const fixedKeys = new Set(fixed.map((r) => r.key));
   const owns = new Set(section ? [section.id, ...section.fields.map((f) => groupOf(f.key))] : [group]);
   const extra = (status?.keys ?? [])
@@ -281,7 +288,8 @@ function navItem(id, label) {
   const item = el('div', 'nav-item');
   if (id === current) item.classList.add('on');
   const rows = rowsOf(id);
-  item.append(el('span', 'nav-label', label), el('span', 'nav-count', `${rows.filter((r) => r.registered).length}/${rows.length}`));
+  const provider = SIGN_IN_WAYS.find(([id_]) => id_ !== null && id_ === signInOf(id)?.provider)?.[1];
+  item.append(el('span', 'nav-label', label), el('span', 'nav-count', provider ?? `${rows.filter((r) => r.registered).length}/${rows.length}`));
   item.addEventListener('click', () => { select(id); });
   return item;
 }
@@ -369,11 +377,46 @@ function renderContent(s) {
   const site = $('site');
   if (document.activeElement !== site) site.value = section ? '' : siteOf(current);
 
+  $('sign-area').hidden = section !== undefined;
+  if (section === undefined) renderSignIn();
+
   const rows = $('rows');
   rows.querySelectorAll('.row').forEach((n) => { n.remove(); });
   for (const r of rowsOf(current)) rows.append(rowEl(r));
   $('add-full').textContent = `${current}.${$('add-field').value.trim() || 'member.no'}`;
   updateEntered();
+}
+
+function renderSignIn() {
+  const chosen = signInOf(current)?.provider ?? null;
+  $('sign-choices').replaceChildren(...SIGN_IN_WAYS.map(([provider, label]) => {
+    const b = el('button', 'choice', label);
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(provider === chosen));
+    b.addEventListener('click', () => { if (provider !== chosen) void chooseSignIn(provider, label); });
+    return b;
+  }));
+  const ready = ['id', 'password'].every((f) => storedOf(`${chosen}.login.${f}`) !== undefined);
+  $('sign-note').hidden = chosen === null;
+  $('sign-note').textContent = ready
+    ? 'Its ID and password are saved under OAuth, so nothing is needed here.'
+    : 'Its ID and password are not saved yet — enter them under OAuth.';
+}
+
+/** 고르면 바로 저장한다 — 비밀이 아니라 암호문구가 필요 없다 */
+async function chooseSignIn(provider, label) {
+  const group = current;
+  const site = siteOf(group);
+  if (provider !== null && !isOrigin(site)) return note(false, 'Enter the site first — an origin such as https://www.coupang.com, scheme and host, no path.');
+  // 제공자만 고른 그룹은 키가 없다 — 선택을 풀어도 레일에서 사라지지 않게 이 탭이 기억한다
+  if (provider === null && isOrigin(site)) newGroups.set(group, site);
+  try {
+    await api('/vault/sign-in', provider === null ? { platform: group, provider } : { platform: group, provider, site });
+    await reload();
+    note(true, provider === null ? `${group} signs in with its own ID and password.` : `${group} signs in with ${label}.`);
+  } catch (e) {
+    note(false, `Could not change how ${group} signs in: ${e.message}`);
+  }
 }
 
 function updateEntered() {
@@ -390,6 +433,11 @@ function select(id) {
 }
 
 $('site').addEventListener('input', () => { siteDraft.set(current, $('site').value.trim()); });
+$('site').addEventListener('change', () => {
+  const s = signInOf(current);
+  const way = SIGN_IN_WAYS.find(([provider]) => provider === s?.provider);
+  if (s !== undefined && way !== undefined && siteOf(current) !== s.site) void chooseSignIn(...way);
+});
 
 // ── grant 토글 · 키 보류 ─────────────────────────────────────
 
@@ -458,14 +506,22 @@ $('btn-del-group').addEventListener('click', () => {
     : `Delete ${group} and the ${stored.length} ${stored.length === 1 ? 'value' : 'values'} stored under it? The values are gone for good.`;
   if (!confirm(what)) return;
   if (stored.length === 0) {
-    forgetGroup(group);
+    void forgetGroup(group);
     return;
   }
   target = stored;
   withPassphrase('rmGroup');
 });
 
-function forgetGroup(group) {
+async function forgetGroup(group) {
+  if (signInOf(group) !== undefined) {
+    try {
+      await api('/vault/sign-in', { platform: group, provider: null });
+      await reload();
+    } catch (e) {
+      return note(false, `Could not delete ${group}: ${e.message}`);
+    }
+  }
   newGroups.delete(group);
   pendingRows.delete(group);
   siteDraft.delete(group);
@@ -509,7 +565,7 @@ async function run(kind, pass) {
   } else if (kind === 'rmGroup') {
     await api('/vault/rm', { passphrase: pass, keys: target });
     passphrase = pass;
-    forgetGroup(current);
+    await forgetGroup(current);
   } else if (kind === 'grant') {
     const { key, grant, label } = target;
     await api('/vault/grant', { passphrase: pass, key, grant });

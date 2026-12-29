@@ -49,7 +49,7 @@ export type AuditEvent =
    * vault_handoff — 인계 파일을 남겼다. vault_reset — 금고 파일을 지웠다. 필드: existed. vault_test_mode — 금고 화면이
    * Test Mode를 바꿨다 (FWL-035/056). 필드: on, held. 값·암호문구는 싣지 않는다 (규칙 5)
    */
-  | 'vault_unlock' | 'vault_set' | 'vault_rm' | 'vault_grant' | 'vault_handoff' | 'vault_reset' | 'vault_test_mode'
+  | 'vault_unlock' | 'vault_set' | 'vault_rm' | 'vault_grant' | 'vault_handoff' | 'vault_reset' | 'vault_test_mode' | 'vault_sign_in'
   /**
    * 프로세스가 떴다 (FWL-065). 필드: pid.
    * 이 줄 위쪽에 session_end 없이 끝난 세션은 버려진 게 아니라 재시작에 죽은 것이다 — 그 구분이

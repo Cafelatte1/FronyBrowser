@@ -21,6 +21,7 @@ import type {
   SessionStore,
   SessionSummary,
   SnapshotBody,
+  SignInStore,
   TestMode,
   Vault,
   VaultListResponse,
@@ -43,6 +44,8 @@ export type HandlerDeps = {
   readonly grantKey?: string | null;
   /** 켜져 있으면 grant 키의 fill이 검증·소모까지 하고 입력만 건너뛰고, 보류 키의 fill은 key_held로 거부된다 (FWL-035/056). 없으면 꺼진 것 */
   readonly testMode?: TestMode;
+  /** 사이트마다 고른 로그인 제공자 (ABR-051). 없으면 고른 것이 없다 */
+  readonly signIn?: SignInStore;
   /**
    * 새 세션을 받을 여유가 있는가 (ABR-019). 세션 수 상한 대신 머신의 가용 메모리로 판단한다 — 세션 10개가
    * 이전 홈서버(16GB)의 가용 메모리를 6.4GB에서 2.4GB로 끌어내렸다(2026-10-09 실측). 없으면 늘 받는다
@@ -111,6 +114,8 @@ function onSite(site: string | null, origin: string): boolean {
 /** vault_list의 next — grant는 허용 표시가 아니라 pay grant가 필요한 키의 표시다 (ABR-048) */
 const VAULT_OPEN_NEXT =
   'Every key listed can be filled now: put "{{vault:key}}" in the value of fill_field, on the site of the key. grant is not a permission: grant: false (login IDs, passwords, personal details) needs nothing more, so sign in with them; grant: true needs the pay grant token from the service that approved the purchase.';
+const SIGN_IN_WITH_NEXT =
+  "A site under signInWith has no login keys of its own: press that provider's button on its login page, and fill the provider's keys (<provider>.login.id and .login.password) if the provider asks.";
 const VAULT_CLOSED_NEXT =
   'No vault is open for your account, so saved logins and payment values cannot be filled here: tell the user in plain words and stop before the sign-in or payment step.';
 
@@ -658,14 +663,16 @@ export function createHandlers(deps: HandlerDeps) {
 
     async vault_list(caller: Caller): Promise<Result<VaultListResponse>> {
       const vault = vaults.of(caller.client);
+      const signInWith = vault === undefined ? [] : (deps.signIn?.list() ?? []).map(({ site, provider }) => ({ site, provider }));
       // 길이는 싣지 않는다 — 값의 크기는 에이전트가 알 필요가 없고, 무차별 대입의 범위를 좁혀 준다 (FWL-058).
       return {
         ok: true,
         vaultOpen: vault !== undefined,
-        next: vault !== undefined ? VAULT_OPEN_NEXT : VAULT_CLOSED_NEXT,
+        next: vault === undefined ? VAULT_CLOSED_NEXT : signInWith.length > 0 ? `${VAULT_OPEN_NEXT} ${SIGN_IN_WITH_NEXT}` : VAULT_OPEN_NEXT,
         // Test Mode는 금고 키만 덮는다 — 금고가 없는 계정에는 상관없는 운영 설정이다
         testMode: vault !== undefined && deps.testMode?.get() === true,
         keys: (vault?.list() ?? []).map(({ name, type, grant, site }) => ({ name, type, grant, site })),
+        ...(signInWith.length > 0 ? { signInWith } : {}),
       };
     },
 
