@@ -154,13 +154,13 @@ export function vaultPage(admin: VaultAdmin | undefined, host: string): (req: In
   };
 }
 
-const VAULT_WRITES = ['/vault/unlock', '/vault/set', '/vault/grant', '/vault/rm', '/vault/reset', '/vault/test-mode', '/vault/handoff'];
+const VAULT_WRITES = ['/vault/unlock', '/vault/set', '/vault/grant', '/vault/rm', '/vault/reset', '/vault/test-mode', '/vault/sign-in', '/vault/handoff'];
 
 /**
  * 쓰는 경로의 본문을 읽어 금고 관리로 넘긴다. 모양이 틀리면 null(400).
  *   unlock {passphrase} · set {passphrase, entries: [{key, value, site?, type?, grant?, label?}]} · grant {passphrase, key, grant}
- *   rm {passphrase, key | keys} · reset {} · test-mode {on?, held?} · handoff {}
- * reset과 test-mode는 암호문구를 받지 않는다 (vault-admin.ts)
+ *   rm {passphrase, key | keys} · reset {} · test-mode {on?, held?} · sign-in {platform, provider | null, site?} · handoff {}
+ * reset과 test-mode, sign-in은 암호문구를 받지 않는다 (vault-admin.ts)
  */
 function vaultWrite(admin: VaultAdmin, path: string, body: Record<string, unknown>): VaultAdminResult | null {
   const isText = (v: unknown): v is string => typeof v === 'string';
@@ -171,6 +171,12 @@ function vaultWrite(admin: VaultAdmin, path: string, body: Record<string, unknow
     const { on, held } = body;
     if ((on !== undefined && typeof on !== 'boolean') || (held !== undefined && !isTexts(held)) || (on === undefined && held === undefined)) return null;
     return admin.setTestMode({ ...(on !== undefined ? { on } : {}), ...(held !== undefined ? { held } : {}) });
+  }
+  if (path === '/vault/sign-in') {
+    const { platform, provider, site } = body;
+    if (!isText(platform)) return null;
+    if (provider === null) return admin.setSignIn(platform, null);
+    return isText(provider) && isText(site) ? admin.setSignIn(platform, { provider, site }) : null;
   }
   const { passphrase, key, keys, grant, entries } = body;
   if (!isText(passphrase)) return null;

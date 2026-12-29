@@ -150,6 +150,8 @@ export type VaultListResponse = {
   /** Test Mode가 켜져 있다 — grant 키의 fill은 입력하지 않는다 (ABR-030). 금고가 없는 계정은 늘 false다 */
   readonly testMode: boolean;
   readonly keys: ReadonlyArray<{ name: string; type: string; grant: boolean; site: string | null }>;
+  /** 제공자로 로그인하는 사이트 — 사용자가 금고 화면에서 고른 것이 있을 때만 (ABR-051) */
+  readonly signInWith?: ReadonlyArray<{ site: string; provider: string }>;
   /** 다음에 할 일 — grant를 '허용 안 됨'으로 읽고 로그인을 건너뛴 에이전트가 있었다 (ABR-048) */
   readonly next: string;
 };

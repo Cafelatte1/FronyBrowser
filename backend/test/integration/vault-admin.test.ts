@@ -45,7 +45,7 @@ describe('운영자 금고 (서버 프로세스)', () => {
   });
 
   it('set이 금고 파일을 만들고 연다 — 응답에도 파일에도 값이 평문으로 없다', async () => {
-    expect(await status()).toEqual({ ok: true, account: ACCOUNT, exists: false, open: false, lockAt: null, ttlMs: 30 * 86_400_000, keys: [], testMode: { on: false, held: [] } });
+    expect(await status()).toEqual({ ok: true, account: ACCOUNT, exists: false, open: false, lockAt: null, ttlMs: 30 * 86_400_000, keys: [], testMode: { on: false, held: [] }, signIn: [] });
     const r = await post('/vault/set', { passphrase: PASS, entries: [{ key: 'coupang.login.password', value: PW, site: SITE }] });
     expect(r.status).toBe(200);
     expect(await r.text()).not.toContain(PW);
@@ -53,6 +53,7 @@ describe('운영자 금고 (서버 프로세스)', () => {
       ok: true, account: ACCOUNT, exists: true, open: true, lockAt: expect.any(Number), ttlMs: 30 * 86_400_000,
       keys: [{ name: 'coupang.login.password', type: 'text', grant: false, site: SITE, label: '' }],
       testMode: { on: false, held: [] },
+      signIn: [],
     });
     expect(readFileSync(join(dataDir, 'vault.enc')).includes(Buffer.from(PW))).toBe(false);
   }, 30_000);
@@ -125,6 +126,18 @@ describe('운영자 금고 (서버 프로세스)', () => {
     await mine.close();
   }, 30_000);
 
+  it('고른 로그인 제공자를 금고 계정의 에이전트에게만 알리고, 재시작을 넘긴다 (ABR-051)', async () => {
+    expect((await post('/vault/sign-in', { platform: 'x', provider: 'google', site: 'https://x.com' })).status).toBe(200);
+    expect((await post('/vault/sign-in', { platform: 'x', provider: 'google' })).status).toBe(400);
+    expect((await post('/vault/sign-in', { platform: 'x', provider: 'google', site: 'https://x.com' }, { 'cf-ray': '8f00000000000000-ICN' })).status).toBe(404);
+    const mine = await connectHttp(server.baseUrl, gateway(ACCOUNT));
+    expect(await mine.call('vault_list')).toMatchObject({ signInWith: [{ site: 'https://x.com', provider: 'google' }], next: expect.stringContaining("provider's button") });
+    await mine.close();
+    const other = await connectHttp(server.baseUrl, gateway(OTHER));
+    expect(await other.call('vault_list')).not.toHaveProperty('signInWith');
+    await other.close();
+  }, 30_000);
+
   it('Cloudflare를 거친 요청은 경로가 없는 것처럼 404 — 틀린 암호문구는 401', async () => {
     for (const headers of [{ 'cf-ray': '8f00000000000000-ICN' }, { 'cf-connecting-ip': '203.0.113.7' }] as Array<Record<string, string>>) {
       expect((await fetch(`${server.baseUrl}/vault/status`, { headers })).status).toBe(404);
@@ -149,6 +162,7 @@ describe('운영자 금고 (서버 프로세스)', () => {
     expect(await status()).toMatchObject({ open: true, keys: [{ name: 'coupang.login.password' }, { name: 'coupang.login.id' }] });
     expect(server.output()).toContain('금고를 인계받아 열었다');
     expect(server.output()).toContain('TEST MODE 켜짐');
+    expect(await status()).toMatchObject({ signIn: [{ platform: 'x', provider: 'google', site: 'https://x.com' }] });
     expect(await status()).toMatchObject({ testMode: { on: true, held: ['coupang.login.id'] } });
     const audit = readFileSync(join(dataDir, 'audit.jsonl'), 'utf8');
     expect(audit).toContain('"source":"handoff"');

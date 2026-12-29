@@ -5,6 +5,7 @@ paths:
   - "backend/core/src/approval.ts"
   - "backend/core/src/resolve.ts"
   - "backend/core/src/test-mode.ts"
+  - "backend/core/src/sign-in.ts"
   - "backend/core/src/keypad-*.ts"
   - "backend/api/src/vault-*.ts"
   - "backend/api/vault-console/**"
@@ -24,6 +25,7 @@ paths:
 - A grant whose segments are not canonical base64url (no `=`, no whitespace, unused bits zero) is `malformed`, and single use is recorded by the decoded signature bytes, never the token string (ABR-045)
 - The pay grant is the token FronyShopping issues, contract in `docs/pay-grant.md`, signed with the shared `AUTORO_GRANT_KEY`; without the key a grant-flagged fill answers `grant_invalid` (rule 13)
 - Approval never falls back automatically and never goes through MCP elicitation — the confirmation would pass through the very model that is untrusted (rule 9)
+- A platform signed in to through a provider keeps only that choice, in `sign-in.json`, never a copy of the provider's keys; `vault_list` tells it as `signInWith`, to the vault's account alone (ABR-051)
 - Test Mode is a server-wide switch kept in `test-mode.json`, never an env var; the agent is told (`testMode`, `dryRun: true`), and a held key answers `key_held` (FWL-035, FWL-056, ABR-028, ABR-030)
 - The server finds keypad digits itself — one-digit labels, else exact glyph matches against a template in `keypads/<name>.json` — each digit exactly once, or answers `keypad_unresolved` with nothing pressed (FWL-033, FWL-073, ABR-032)
 - There is no server-side policy file: amount checks and the selectors of a keypad the server cannot read are the caller's (FWL-055)

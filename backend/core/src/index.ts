@@ -8,6 +8,7 @@ export * from './duration.js';
 export * from './grant.js';
 export * from './vault.js';
 export * from './vault-file.js';
+export * from './sign-in.js';
 export * from './test-mode.js';
 export * from './ws-ticket.js';
 export * from './settings.js';

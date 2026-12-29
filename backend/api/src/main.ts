@@ -24,7 +24,7 @@ import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clearStorageState, createBrowserPool, createPlaywrightTarget, hasStorageState, launchBrowserServer, mergeStorageStates, persistStorageStates } from '@autoro/app';
-import { createAudit, createSessionStore, createTestMode, createVaultStore, defaultDataDir, deriveClientKey, deriveStateKey, deriveWsTicketKey, parseDuration, parseWsCaps, readGlyphTemplate, readServerSecrets } from '@autoro/core';
+import { createAudit, createSessionStore, createSignInStore, createTestMode, createVaultStore, defaultDataDir, deriveClientKey, deriveStateKey, deriveWsTicketKey, parseDuration, parseWsCaps, readGlyphTemplate, readServerSecrets } from '@autoro/core';
 import { createHandlers } from './handlers/impl.js';
 import { createHttpServer, vaultPage } from './http.js';
 import { createVaultAdmin } from './vault-admin.js';
@@ -61,6 +61,7 @@ async function main(): Promise<void> {
   // Test Mode — 금고 화면이 켜고 끄고, 데이터 폴더에 남는다 (FWL-035, ABR-028). 켜진 채 실주행하면 결제가 조용히 빠지므로 기동 때마다 크게 알린다
   const testMode = createTestMode(join(dataDir, 'test-mode.json'));
   if (testMode.get()) console.warn('★ TEST MODE 켜짐 — grant 키는 검증·소모까지만 하고 입력하지 않는다. 금고 화면에서 끈다');
+  const signIn = createSignInStore(join(dataDir, 'sign-in.json'));
   const sessionTtlMs = parseDuration(process.env['AUTORO_SESSION_TTL'] ?? '15m', 'AUTORO_SESSION_TTL');
   const browserIdleMs = parseDuration(process.env['AUTORO_BROWSER_IDLE'] ?? '5m', 'AUTORO_BROWSER_IDLE');
   const vaultTtl = process.env['AUTORO_VAULT_TTL'] ?? '30d';
@@ -104,7 +105,7 @@ async function main(): Promise<void> {
   const stateKey = deriveStateKey(secrets.stateKey);
   // 운영자 금고 (ABR-024) — 연 뒤 vaultTtlMs가 지나거나 재시작하면 잠긴다. 배포 재시작은 직전 프로세스가 남긴 인계로 다시 연다
   const vaultAdmin = vaultAccount === null ? undefined : createVaultAdmin({
-    account: vaultAccount, vaultFile: join(dataDir, 'vault.enc'), handoffFile: join(dataDir, 'vault-handoff.enc'), vaults, audit, stateKey, testMode, ttlMs: vaultTtlMs,
+    account: vaultAccount, vaultFile: join(dataDir, 'vault.enc'), handoffFile: join(dataDir, 'vault-handoff.enc'), vaults, audit, stateKey, testMode, signIn, ttlMs: vaultTtlMs,
   });
   if (vaultAdmin === undefined) {
     console.warn('AUTORO_VAULT_ACCOUNT 없음 — 금고가 꺼져 있다. 금고 키 fill은 전부 vault_not_open');
@@ -144,6 +145,7 @@ async function main(): Promise<void> {
     audit,
     grantKey: secrets.grantKey,
     testMode,
+    signIn,
     keypadTemplates,
     hasRoom: () => freemem() >= MIN_FREE_BYTES,
     clearStoredLogin: (client, origin) => clearStorageState(sessionsDir(client), origin),

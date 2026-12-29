@@ -8,13 +8,13 @@
  * 인계 파일로 넘기고, 그때는 잠길 시각도 그대로 넘어간다.
  * 응답에는 값도 암호문구도 싣지 않는다 — 키 이름·타입·grant·사이트·라벨까지다.
  *
- * 암호문구를 받지 않는 것이 둘 있다 (FronyBrowser v0 콘솔과 같다, ABR-028). reset은 암호문구를 잊었을 때 쓰는 것이라
- * 받을 수가 없다 — 값은 읽지 못하고 지울 뿐이다. Test Mode는 값이 아니라 서버의 설정이다.
+ * 암호문구를 받지 않는 것이 셋 있다 (FronyBrowser v0 콘솔과 같다, ABR-028). reset은 암호문구를 잊었을 때 쓰는 것이라
+ * 받을 수가 없다 — 값은 읽지 못하고 지울 뿐이다. Test Mode와 플랫폼의 로그인 제공자(ABR-051)는 값이 아니라 서버의 설정이다.
  */
 
 import { existsSync, rmSync } from 'node:fs';
-import type { Audit, TestMode, VaultEntry, VaultEntryInput, VaultStore } from '@autoro/core';
-import { VAULT_KEY_NAME, VAULT_LABEL_MAX, consumeVaultHandoff, readVaultFile, vaultEntry, writeVaultFile, writeVaultHandoff } from '@autoro/core';
+import type { Audit, SignIn, SignInStore, TestMode, VaultEntry, VaultEntryInput, VaultStore } from '@autoro/core';
+import { VAULT_KEY_NAME, VAULT_LABEL_MAX, consumeVaultHandoff, isSignIn, readVaultFile, vaultEntry, writeVaultFile, writeVaultHandoff } from '@autoro/core';
 
 export type VaultAdminDeps = {
   /** 금고를 여는 계정 — 게이트웨이가 X-Customer-Id에 싣는 운영자 회사의 id */
@@ -26,6 +26,7 @@ export type VaultAdminDeps = {
   /** 기동 키 (`deriveStateKey`의 결과) — 금고 파일과 인계 파일의 키가 여기서 나온다 */
   readonly stateKey: Buffer;
   readonly testMode: TestMode;
+  readonly signIn: SignInStore;
   /** 금고를 연 뒤 저절로 잠기기까지 (ABR-029, `AUTORO_VAULT_TTL`) — 암호문구를 증명한 요청마다 새로 센다 */
   readonly ttlMs: number;
   readonly now?: () => number;
@@ -49,6 +50,8 @@ export type VaultStatus = {
   /** 열려 있을 때만 — 잠긴 파일의 키 이름은 암호문구 없이는 읽을 수 없다 */
   readonly keys: ReadonlyArray<{ name: string; type: string; grant: boolean; site: string | null; label: string }>;
   readonly testMode: { readonly on: boolean; readonly held: ReadonlyArray<string> };
+  /** 제공자로 로그인하는 플랫폼 (ABR-051) */
+  readonly signIn: ReadonlyArray<SignIn>;
 };
 
 export type VaultAdmin = ReturnType<typeof createVaultAdmin>;
@@ -69,10 +72,10 @@ const SLOW_DOWN = failure('slow_down', 'wait a few seconds after a wrong passphr
 const NO_VAULT = failure('no_vault', 'there is no vault file yet; the first set creates it');
 const NOT_FOUND = failure('not_found', 'the vault holds no such key');
 
-type AdminEvent = 'vault_unlock' | 'vault_set' | 'vault_rm' | 'vault_grant' | 'vault_handoff' | 'vault_reset' | 'vault_test_mode';
+type AdminEvent = 'vault_unlock' | 'vault_set' | 'vault_rm' | 'vault_grant' | 'vault_handoff' | 'vault_reset' | 'vault_test_mode' | 'vault_sign_in';
 
 export function createVaultAdmin(deps: VaultAdminDeps) {
-  const { account, vaultFile, handoffFile, vaults, audit, stateKey, testMode, ttlMs } = deps;
+  const { account, vaultFile, handoffFile, vaults, audit, stateKey, testMode, signIn, ttlMs } = deps;
   const now = deps.now ?? Date.now;
   let retryAt = 0;
   /** 열려 있는 동안의 암호문구 — 재시작 인계에만 쓴다. 어떤 응답·로그에도 나가지 않는다 */
@@ -191,13 +194,14 @@ export function createVaultAdmin(deps: VaultAdminDeps) {
         return { ok: true };
       }),
 
-    /** 금고 파일과 인계 파일을 지우고 금고를 닫는다. 암호문구를 잊었을 때를 위한 것이라 받지 않는다. 지운 키의 보류도 푼다 */
+    /** 금고 파일과 인계 파일을 지우고 금고를 닫는다. 암호문구를 잊었을 때를 위한 것이라 받지 않는다. 지운 키의 보류와 플랫폼의 제공자도 푼다 */
     reset(): VaultAdminResult {
       const existed = existsSync(vaultFile);
       rmSync(vaultFile, { force: true });
       rmSync(handoffFile, { force: true });
       vaults.drop(account);
       testMode.setHeld([]);
+      signIn.clear();
       passphrase = null;
       lockAt = null;
       retryAt = 0;
@@ -216,6 +220,19 @@ export function createVaultAdmin(deps: VaultAdminDeps) {
       return { ok: true };
     },
 
+    /** 플랫폼이 로그인하는 제공자를 고른다 (ABR-051). null이면 자기 ID·비밀번호로 돌아간다 */
+    setSignIn(platform: string, choice: { readonly provider: string; readonly site: string } | null): VaultAdminResult {
+      if (choice === null) {
+        signIn.clear(platform);
+      } else {
+        const next = { platform, ...choice };
+        if (!isSignIn(next)) return failure('bad_entry', 'platform is a lowercase name, provider one of google, apple, kakao, naver, and site an exact http(s) origin');
+        signIn.set(next);
+      }
+      record('vault_sign_in', { platform: platform.slice(0, 80), provider: choice?.provider ?? null });
+      return { ok: true };
+    },
+
     status(): VaultStatus {
       const open = isOpen();
       return {
@@ -226,6 +243,7 @@ export function createVaultAdmin(deps: VaultAdminDeps) {
         ttlMs,
         keys: vaults.of(account)?.list() ?? [],
         testMode: { on: testMode.get(), held: testMode.held() },
+        signIn: signIn.list(),
       };
     },
 

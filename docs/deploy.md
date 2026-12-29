@@ -145,7 +145,9 @@ more to open. It is FronyBrowser v0's vault console: the rail shows whether the 
 and Passport, typed on any site; OAuth, the Google, Apple, Kakao and Naver sign-ins, each typed only on its provider's
 sign-in page; then one per platform — coupang, kurly and kyobobook from the start, under
 FronyShopping's platform ids and origins — whose rows are login ID, login password and payment PIN and which has one
-site. Any group takes more keys ("Add a key to this group"), every row has a pay grant check, and "Save
+site. A platform the user signs in to through Google, Apple, Kakao or Naver has that provider picked at "Sign in with"
+instead (`sign-in.json` in the data folder, no secret in it): its ID and password rows go away and agents are told to
+press that button. Any group takes more keys ("Add a key to this group"), every row has a pay grant check, and "Save
 this group" writes the values you typed. Creating the vault asks for the passphrase twice; after that the tab
 remembers a passphrase that worked until it reloads, so saving, deleting and changing a grant do not ask again. The
 Test Mode pill in the rail rehearses payments without typing a grant-flagged key, and clicking a key name holds that

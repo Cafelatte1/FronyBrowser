@@ -27,6 +27,7 @@ FronyBrowser is a Google Chrome browser that runs on a server, with an isolated 
 
 - A stored login for the origin, if any, is injected at `session_begin` and reported as `storedLogin: true`. It may have expired, so check the login state on the page either way. `storedLogin: false` and a logged-out session are normal, not errors.
 - With an open vault, sign in yourself: fill `{{vault:<platform>.login.id}}` and `{{vault:<platform>.login.password}}` on the site's login page, or a provider's keys such as `{{vault:google.login.id}}` when the site signs in through one.
+- `vault_list` lists such sites under `signInWith`, each with its `provider`. They have no login keys of their own: press that provider's button on the site's login page, and fill the provider's keys only if its page asks.
 - A one-time code the site sends by text message or email is not in the vault: ask the user for it and fill it as plain text. That is the only value you ever ask them for.
 - Without an open vault this browser cannot sign in: work on pages that need no login, and when a page needs one, end the session and tell the user you cannot sign in to that site here.
 - End with `session_end(loggedIn=true)` only when the site's logged-in marker is visible, so the login is stored for your account's next session. Pass false, or leave it out, after a login form or a blocked / Access Denied page.

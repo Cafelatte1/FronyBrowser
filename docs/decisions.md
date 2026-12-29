@@ -200,6 +200,12 @@ FWL-033, ABR-032
 
 The selectors used to come from the caller's guide, and no guide had carried them since FronyShopping handed the payment to the person: on 2026-10-17 an agent reached Coupang's PIN keypad with a pay grant and stopped there. Keeping CSS for every keypad in every calling service is the per-site operator task FWL-055 removed, so `keypad: true` has the server look in the ref's frame — buttons or links whose label is one digit, each digit exactly once, or failing that, elements with a data-PNG background read against the built-in glyph template, where only a cell that matches a digit exactly counts and all ten digits must be found once each. Anything less is `keypad_unresolved` with nothing pressed, and the keys are found again before every digit because some keypads reshuffle on each press. The selector forms stay for a keypad the server cannot read alone. The grant is consumed only after the fill succeeds, so a failed attempt can be retried. A sprite keypad is read by exact glyph matching against a template (FWL-038), and the template is operator data, not code (FWL-073): the built-in one is the font of a single measured keypad, so another site's keypad needs its own, made from one saved sprite with `npm run keypad-template` into `keypads/<name>.json` and named by the caller as `template`. A name the server has no file for is `bad_request`, kept apart from `keypad_unresolved` on purpose — one says make a template, the other says the selectors or the site changed.
 
+## A platform names the provider it signs in through
+
+ABR-051, user decision 2026-12-29
+
+A site joined through Google has no ID or password of its own, but its vault group asked for both, and an agent that read `vault_list` found no key for the site and stopped, although the Google keys that would have signed it in were there. So the user picks the provider for the group, once, and `vault_list` reports the site under `signInWith`. The choice is not a secret, so like Test Mode it needs no passphrase and lives in a plain JSON file; the provider's ID and password stay in the vault once, under OAuth, and are still typed only on the provider's own sign-in page.
+
 ## Test Mode is a setting, not a rule
 
 FWL-035

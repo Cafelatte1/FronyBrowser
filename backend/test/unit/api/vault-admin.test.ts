@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createMemoryAudit, createMemoryTestMode, createVaultStore, deriveStateKey } from '@autoro/core';
+import { createMemoryAudit, createMemoryTestMode, createSignInStore, createVaultStore, deriveStateKey } from '@autoro/core';
 import type { VaultStore } from '@autoro/core';
 import { createVaultAdmin } from '@autoro/api';
 
@@ -30,7 +30,7 @@ function setup(vaults?: VaultStore, testMode = createMemoryTestMode(), clock = {
   const audit = createMemoryAudit();
   const store = vaults ?? createVaultStore(() => clock.t);
   const admin = createVaultAdmin({
-    account: ACCOUNT, vaultFile: join(dir, 'vault.enc'), handoffFile: join(dir, 'vault-handoff.enc'), vaults: store, audit, stateKey: STATE, testMode, ttlMs: TTL, now: () => clock.t,
+    account: ACCOUNT, vaultFile: join(dir, 'vault.enc'), handoffFile: join(dir, 'vault-handoff.enc'), vaults: store, audit, stateKey: STATE, testMode, signIn: createSignInStore(), ttlMs: TTL, now: () => clock.t,
   });
   return { admin, vaults: store, audit, clock, testMode };
 }
@@ -79,7 +79,7 @@ describe('createVaultAdmin', () => {
   it('재시작하면 잠기고 unlock이 다시 연다. rm은 파일과 열린 금고에서 함께 지운다', () => {
     setup().admin.set(PASS, [{ key: 'coupang.login.id', value: 'me@example.com', site: SITE }]);
     const { admin, vaults } = setup();
-    expect(admin.status()).toEqual({ account: ACCOUNT, exists: true, open: false, lockAt: null, ttlMs: TTL, keys: [], testMode: { on: false, held: [] } });
+    expect(admin.status()).toEqual({ account: ACCOUNT, exists: true, open: false, lockAt: null, ttlMs: TTL, keys: [], testMode: { on: false, held: [] }, signIn: [] });
     expect(admin.unlock(PASS)).toEqual({ ok: true });
     admin.set(PASS, [{ key: 'coupang.pay.pin', value: '739105', site: SITE }]);
     expect(admin.rm(PASS, ['coupang.login.id'])).toEqual({ ok: true });
@@ -196,6 +196,22 @@ describe('createVaultAdmin', () => {
     expect(vaults.of(ACCOUNT)?.list()).toHaveLength(2);
     expect(admin.rm(PASS, ['kurly.login.id', 'kurly.login.password'])).toEqual({ ok: true });
     expect(vaults.of(ACCOUNT)?.list()).toEqual([]);
+  });
+
+  it('플랫폼의 로그인 제공자를 고르고 바꾸고 푼다 — 암호문구 없이, reset이면 사라진다 (ABR-051)', () => {
+    const { admin, audit } = setup();
+    expect(admin.setSignIn('x', { provider: 'google', site: 'https://x.com' })).toEqual({ ok: true });
+    expect(admin.setSignIn('x', { provider: 'apple', site: 'https://x.com' })).toEqual({ ok: true });
+    expect(admin.status().signIn).toEqual([{ platform: 'x', provider: 'apple', site: 'https://x.com' }]);
+    for (const [platform, provider, site] of [['x', 'github', 'https://x.com'], ['X', 'google', 'https://x.com'], ['google', 'kakao', 'https://x.com'], ['x', 'google', 'https://x.com/home']] as const) {
+      expect(admin.setSignIn(platform, { provider, site })).toMatchObject({ ok: false, code: 'bad_entry' });
+    }
+    expect(admin.setSignIn('x', null)).toEqual({ ok: true });
+    expect(admin.status().signIn).toEqual([]);
+    admin.setSignIn('x', { provider: 'google', site: 'https://x.com' });
+    admin.reset();
+    expect(admin.status().signIn).toEqual([]);
+    expect(audit.records.filter((r) => r.evt === 'vault_sign_in').map((r) => (r as unknown as { provider: unknown }).provider)).toEqual(['google', 'apple', null, 'google']);
   });
 
   it('reset은 암호문구 없이 금고 파일·인계 파일을 지우고 금고를 닫는다 — 다음 set이 새 암호문구로 만든다', () => {
